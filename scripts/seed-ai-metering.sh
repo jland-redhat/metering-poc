@@ -20,7 +20,7 @@ NAMESPACE="${NAMESPACE:-metering}"
 TENANT="${TENANT:-maas}"
 RATE_NAME="${RATE_NAME:-maas-gateway}"
 BUDGET_NAME="${BUDGET_NAME:-demo-monthly}"
-USER="${USER:-openclaw_app}"
+METERING_USER="${METERING_USER:-openclaw_app}"
 LIMIT="${LIMIT:-5000}"
 MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
 INPUT_COST="${INPUT_COST:-3}"
@@ -30,7 +30,7 @@ LOCAL_PORT="${LOCAL_PORT:-48890}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --user) USER="$2"; shift 2 ;;
+    --user) METERING_USER="$2"; shift 2 ;;
     --limit) LIMIT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --input) INPUT_COST="$2"; shift 2 ;;
@@ -110,13 +110,14 @@ fi
 
 echo "== budget policy"
 # Overage present ({} = soft) or absent (hard) — null is not a valid value.
-POLICY_ID=$(curl -sf "$API/api/v1/budget_policies" "${hdr[@]}" | jq -r --arg b "$BUDGET_NAME" '.items[] | select(.spec.budget_ref==$b) | .metadata.id' | head -1)
+# budget_ref/rate_ref resolve by UUID, not by name (code-vs-ADR drift).
+POLICY_ID=$(curl -sf "$API/api/v1/budget_policies" "${hdr[@]}" | jq -r --arg b "$BUDGET_ID" '.items[] | select(.spec.budget_ref==$b) | .metadata.id' | head -1)
 read -r -d '' BODY <<JSON || true
 {
-  "budget_ref": "$BUDGET_NAME",
-  "rate_ref": "$RATE_NAME",
+  "budget_ref": "$BUDGET_ID",
+  "rate_ref": "$RATE_ID",
   "subjects": [
-    {"kind": "user", "name": "$USER"},
+    {"kind": "user", "name": "$METERING_USER"},
     {"kind": "tenant", "name": "$TENANT"}
   ],
   "deduct_overage": false$([[ $SOFT -eq 1 ]] && echo ',
@@ -134,7 +135,7 @@ fi
 echo
 echo "rate:    $RATE_NAME (model $MODEL: $INPUT_COST BU/in, $OUTPUT_COST BU/out)"
 echo "budget:  $BUDGET_NAME limit $LIMIT BU (P1M, drain, $([[ $SOFT -eq 1 ]] && echo soft || echo hard))"
-echo "policy:  subjects user:$USER tenant:$TENANT"
+echo "policy:  subjects user:$METERING_USER tenant:$TENANT"
 echo "redis balance check:"
 oc exec -n "$NAMESPACE" deploy/ai-metering-redis -- redis-cli --scan --pattern "ai-metering:$TENANT:balance:*" 2>/dev/null | while read -r key; do
   echo "  $key = $(oc exec -n "$NAMESPACE" deploy/ai-metering-redis -- redis-cli get "$key" 2>/dev/null | tr -d '\r')"
