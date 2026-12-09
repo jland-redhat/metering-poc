@@ -65,13 +65,18 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-echo "Querying usage (group_by=model, range=24h)"
+echo "Querying usage (group_by=model)"
+# Relative ranges (24h/7d/...) exclude today's events in this build: the
+# window's `to` boundary is exclusive at today's midnight (see
+# docs/adr-gap-analysis.md). Use custom with to = tomorrow.
+FROM_DATE="$(date -u -d '1 day ago' +%Y-%m-%d)"
+TO_DATE="$(date -u -d '1 day' +%Y-%m-%d)"
 # Accounting is asynchronous: the event must settle (price + persist + flag
 # write) before it shows up here — poll for it.
 result=""
 for _ in $(seq 1 30); do
   result=$(curl -fsS -H "X-Tenant: ${TENANT}" \
-    "http://127.0.0.1:${LOCAL_PORT}/api/v1/usage?range=24h&group_by=model" || true)
+    "http://127.0.0.1:${LOCAL_PORT}/api/v1/usage?range=custom&from=${FROM_DATE}&to=${TO_DATE}&group_by=model" || true)
   printf '%s' "${result}" | jq -e --arg m "$MODEL" \
     '.data[] | select(.dimensions.model==$m) | select(.requests >= 1)' >/dev/null 2>&1 && break
   sleep 2

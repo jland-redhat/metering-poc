@@ -34,6 +34,8 @@ Comparison of the ADR ([architecture-decision-records PR
 | 6 | Praxis reads flags via the published crate, linked into Praxis | The crate exists (with an `admission-check` example CLI) but no Praxis build links it; nothing exercises the read path in production shape |
 | 7 | Federated mode: README claims embedded + federated support | **Absent from the code** — ingest always processes locally; no forwarding adapter, no external-platform signal translation, no pluggable durable store |
 | 8 | `x-praxis-over-budget: true` injected upstream on soft overage | No Praxis integration exists to set it; overage is only observable via the API/flags |
+| 9 | Usage `range` values cover the stated window (`24h`, `7d`, `mtd`, …) | **Relative ranges exclude the current day**: the window's upper bound is today's date, interpreted exclusively (verified: a 17:50Z event on Dec 9 returns empty for `range=7d`/`mtd`/`30d`, appears for `range=custom&to=2026-12-10`). The UI and `smoke-test.sh` work around it with `custom` + `to = tomorrow` |
+| 10 | `budget_ref` / `rate_ref` "References a Budget by name" | Resolve by **UUID** — a policy carrying the budget's name is rejected with `budget_ref "..." does not resolve` |
 
 ## Totally missing from the implementation
 
