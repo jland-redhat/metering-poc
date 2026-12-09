@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Metering Service — usage</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Usage</h1>
+      <nav class="nav">
+        <a href="/">Rates &amp; budgets</a>
+        <span class="sep">&middot;</span>
+        <span class="current">Usage</span>
+      </nav>
+      <p class="meta">Tenant <code>{{ tenant }}</code> &middot; aggregated from the usage ledger</p>
+    </header>
+
+    <p id="banner" class="banner" hidden></p>
+
+    <div class="form-grid">
+      <label>Range
+        <select id="range">
+          <option>24h</option><option selected>7d</option><option>30d</option>
+          <option>90d</option><option>mtd</option>
+        </select>
+      </label>
+      <label>Group by
+        <select id="group-by">
+          <option value="">(totals)</option>
+          <option selected>model</option>
+          <option>user</option>
+          <option>budget</option>
+        </select>
+      </label>
+      <label>Granularity
+        <select id="granularity">
+          <option selected>total</option>
+          <option>hour</option><option>day</option><option>week</option><option>month</option>
+        </select>
+      </label>
+      <label>User filter <input id="user-filter" placeholder="(any)"></label>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+
+    <table id="usage-table">
+      <thead>
+        <tr>
+          <th>Bucket</th><th>Dimensions</th><th>Requests</th>
+          <th>Usage</th><th>BU cost</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <p class="meta" id="usage-meta"></p>
+  </main>
+  <script src="/static/usage.js"></script>
+</body>
+</html>

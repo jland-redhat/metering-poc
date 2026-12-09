@@ -14,15 +14,16 @@
 #
 #   oc create token openclaw-app -n models-as-a-service --duration=1h
 #
-# and meters the traffic as the OpenMeter subject "openclaw_app" by sending
+# and meters the traffic as the metering user "openclaw_app" by sending
 # x-maas-username: openclaw_app on every call. Set --username to change the
 # subject, --service-account to use another ServiceAccount, or MAAS_API_KEY to
 # skip token minting and use a fixed bearer token.
 #
 # --use-me switches identity to the current oc user instead: the bearer token
 # comes from `oc whoami -t`, and the subject defaults to `oc whoami` normalized
-# to an OpenMeter key (lowercase, digits, underscores). Pass --username to
-# override the subject. The gateway meters as that header value, so set its
+# to a metering identity string (the AI Metering Service accepts any
+# non-empty user string; the normalized form is kept for continuity).
+# Pass --username to override the subject. The gateway meters as that header value, so set its
 # balance with set-balance.sh.
 #
 # The loop records the HTTP status of every call and stops at the first 402 by
@@ -39,7 +40,7 @@
 
 set -euo pipefail
 
-GATEWAY_URL="${GATEWAY_URL:-https://maas.apps.jland-odh-nt-c-pool-zgvss.aws.rh-ods.com}"
+GATEWAY_URL="${GATEWAY_URL:-https://rh-ai.apps.rosa.client-2.j1cn.p3.openshiftapps.com}"
 MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
 COUNT="${COUNT:-10}"
 MAX_TOKENS="${MAX_TOKENS:-16}"
@@ -75,7 +76,7 @@ if [[ ! "${COUNT}" =~ ^[0-9]+$ || "${COUNT}" -eq 0 ]]; then
   exit 2
 fi
 
-openmeter_key() {
+metering_user() {
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
     | sed -E 's/[^a-z0-9]+/_/g; s/^_+//; s/_+$//'
 }
@@ -87,8 +88,8 @@ if [[ "${USE_ME}" -eq 1 ]]; then
     exit 1
   fi
   if [[ -z "${MAAS_USERNAME}" ]]; then
-    MAAS_USERNAME="$(openmeter_key "${OC_USER}")"
-    echo "using oc user ${OC_USER} as OpenMeter subject ${MAAS_USERNAME}" >&2
+    MAAS_USERNAME="$(metering_user "${OC_USER}")"
+    echo "using oc user ${OC_USER} as metering user ${MAAS_USERNAME}" >&2
   fi
   if [[ -z "${MAAS_API_KEY:-}" ]]; then
     if ! MAAS_API_KEY="$(oc whoami -t 2>/dev/null)"; then
@@ -107,9 +108,8 @@ else
   fi
 fi
 
-if [[ ! "${MAAS_USERNAME}" =~ ^[a-z0-9]+(_[a-z0-9]+)*$ ]]; then
-  echo "subject '${MAAS_USERNAME}' is not a valid OpenMeter key" >&2
-  echo "it must match ^[a-z0-9]+(?:_[a-z0-9]+)*\$; pass --username with a valid key" >&2
+if [[ -z "${MAAS_USERNAME}" ]]; then
+  echo "subject must not be empty" >&2
   exit 2
 fi
 

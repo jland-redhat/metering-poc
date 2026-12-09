@@ -1,0 +1,53 @@
+# Redis for the AI Metering Service (PoC).
+#
+# Plain Deployment — no operator, no TLS, no auth. The Metering Service is the
+# only writer of the ai-metering:* keys; the converter relay reads admission
+# flags. In the ADR's production shape Praxis would hold a read-only
+# credential and the service a read/write one — both absent here (see
+# docs/adr-gap-analysis.md).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-metering-redis
+  namespace: metering
+  labels:
+    app: ai-metering-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-metering-redis
+  template:
+    metadata:
+      labels:
+        app: ai-metering-redis
+    spec:
+      containers:
+        - name: redis
+          image: registry.redhat.io/ubi9/redis-7
+          args: ["redis-server", "--save", "", "--appendonly", "no"]
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            tcpSocket:
+              port: 6379
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-metering-redis
+  namespace: metering
+spec:
+  selector:
+    app: ai-metering-redis
+  ports:
+    - port: 6379
+      targetPort: 6379

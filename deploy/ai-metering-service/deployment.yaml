@@ -1,0 +1,128 @@
+# AI Metering Service Deployment + Service + Route.
+#
+# Image: quay.io/opendatahub/odh-ai-metering-service:odh-stable (built by the
+# upstream Tekton push pipeline). scripts/install-ai-metering.sh falls back to
+# a local binary build if that tag is missing.
+#
+# WARNING: the service has NO authentication (see docs/adr-gap-analysis.md) —
+# the Route is for operator convenience on a PoC cluster only. Management
+# endpoints need only an X-Tenant header; /api/v1/events needs nothing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-metering-service
+  namespace: metering
+  labels:
+    app: ai-metering-service
+spec:
+  replicas: 1 # keep 1: the in-pod renewal sweep claims work via row locks
+  selector:
+    matchLabels:
+      app: ai-metering-service
+  template:
+    metadata:
+      labels:
+        app: ai-metering-service
+    spec:
+      initContainers:
+        # The LiteLLM pricing catalog (~5MB) is too large for a ConfigMap.
+        # Download it into an emptyDir; on failure the service logs a
+        # warning and continues without the /api/v1/catalog-rates data.
+        - name: fetch-catalog
+          image: registry.access.redhat.com/ubi9-minimal:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -x
+              curl -fsSL --max-time 120 \
+                https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json \
+                -o /etc/metering/catalog/model_prices_and_context_window.json \
+              || echo "catalog download failed — continuing without catalog"
+          volumeMounts:
+            - name: catalog
+              mountPath: /etc/metering/catalog
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      containers:
+        - name: metering-service
+          image: quay.io/opendatahub/odh-ai-metering-service:odh-stable
+          args:
+            - --config-dir
+            - /etc/metering/config
+            # --debug enables DELETE /api/v1/usage (tenant wipe) so demos
+            # can reset state between runs.
+            - --debug
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          volumeMounts:
+            # config.yaml + secrets.yaml share one directory: config.Load
+            # globs every *.yaml in --config-dir and merges them.
+            - name: config
+              mountPath: /etc/metering/config/config.yaml
+              subPath: config.yaml
+            - name: secrets
+              mountPath: /etc/metering/config/secrets.yaml
+              subPath: secrets.yaml
+            - name: catalog
+              mountPath: /etc/metering/catalog
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: config
+          configMap:
+            name: ai-metering-config
+        - name: secrets
+          secret:
+            secretName: ai-metering-secrets
+        - name: catalog
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-metering-service
+  namespace: metering
+spec:
+  selector:
+    app: ai-metering-service
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ai-metering-service
+  namespace: metering
+  annotations:
+    # No auth on this service — PoC cluster convenience only.
+    metering-poc/redhat-internal: "true"
+spec:
+  to:
+    kind: Service
+    name: ai-metering-service
+  port:
+    targetPort: 8080
+  tls:
+    termination: edge

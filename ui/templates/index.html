@@ -3,95 +3,125 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenMeter price editor</title>
+  <title>AI Metering Service — manage</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <main>
     <header>
-      <h1>OpenMeter price editor</h1>
+      <h1>AI Metering Service</h1>
       <nav class="nav">
-        <span class="current">Prices &amp; budgets</span>
+        <span class="current">Rates &amp; budgets</span>
         <span class="sep">&middot;</span>
-        <a href="/metrics">Metrics &rarr;</a>
+        <a href="/usage">Usage &rarr;</a>
       </nav>
-      <p class="meta">Plan <code id="plan-key">{{ plan_key }}</code>
-        &middot; active version <strong id="plan-version">&mdash;</strong>
-        &middot; <span id="plan-status">&mdash;</span></p>
+      <p class="meta">Tenant <code>{{ tenant }}</code> &middot;
+        costs are <strong>Budget Units (BU)</strong>, not currency</p>
     </header>
 
     <p id="banner" class="banner" hidden></p>
 
-    <table id="prices">
-      <thead>
-        <tr>
-          <th>Rate card</th>
-          <th>Meter</th>
-          <th>Model</th>
-          <th>Unit price</th>
-          <th>Per 1k tokens</th>
-          <th>Per 1M tokens</th>
-        </tr>
-      </thead>
-      <tbody></tbody>
-    </table>
-
-    <p class="meta">Cost per request is tokens used times the unit price. A
-      request that bills 10 prompt and 16 completion tokens costs
-      <code>10 × prompt rate + 16 × completion rate</code>.</p>
-
-    <div class="actions">
-      <button id="save" type="button">Save prices</button>
-      <button id="reset" type="button" class="secondary">Reset</button>
-      <span id="status" class="status"></span>
-    </div>
+    <section id="rates">
+      <h2>Rates</h2>
+      <p class="meta">A rate prices a request: the matching item with the most
+        resource keys wins, cost = Σ usage[key] × costs[key]. Items copied from
+        the catalog carry a <code>provider</code> dimension, so they only match
+        events that also carry it — the gateway's events carry only
+        <code>model</code>.</p>
+      <div id="rate-list"></div>
+      <details>
+        <summary>New rate</summary>
+        <div class="form-grid">
+          <label>Name <input id="rate-name" placeholder="maas-gateway"></label>
+          <label>Model <input id="rate-model" placeholder="publishers/llm/models/facebook/opt-125m"></label>
+          <label>input_tokens BU <input id="rate-input" type="number" value="3"></label>
+          <label>output_tokens BU <input id="rate-output" type="number" value="15"></label>
+          <button id="rate-create" type="button">Create rate</button>
+        </div>
+      </details>
+      <details>
+        <summary>Copy from catalog</summary>
+        <div class="form-grid">
+          <label>Model prefix <input id="catalog-model" placeholder="gpt-4o"></label>
+          <button id="catalog-search" type="button">Search catalog</button>
+        </div>
+        <div id="catalog-results"></div>
+      </details>
+    </section>
 
     <section id="budgets">
-      <h2>Budgets (cut-off point)</h2>
-      <p class="meta">A subject can use its grant until it runs out. Setting a
-        budget replaces the grant; the entitlement reports
-        <code>hasAccess: false</code> once usage passes it. Token budgets cut
-        off on tokens; a <code>USD</code> budget cuts off on dollars, because
-        that entitlement meters the priced cost of each request.</p>
+      <h2>Budgets</h2>
+      <p class="meta">A budget is BU capacity per period. Raising the limit
+        re-derives the balance and admission flags from the ledger — the
+        top-up takes effect immediately.</p>
       <table id="budget-table">
         <thead>
           <tr>
-            <th>Subject</th>
-            <th>Usage</th>
-            <th>Budget</th>
-            <th>Balance</th>
-            <th>Spent (USD)</th>
-            <th>Access</th>
-            <th></th>
+            <th>Budget</th><th>Limit</th><th>Opening</th><th>Spent</th>
+            <th>Remaining</th><th>Overage</th><th>Burn/day</th><th></th>
           </tr>
         </thead>
         <tbody></tbody>
       </table>
+      <details>
+        <summary>New budget</summary>
+        <div class="form-grid">
+          <label>Name <input id="budget-name" placeholder="demo-monthly"></label>
+          <label>Limit (BU) <input id="budget-limit" type="number" value="5000"></label>
+          <label>Duration <input id="budget-duration" value="P1M"></label>
+          <button id="budget-create" type="button">Create budget</button>
+        </div>
+      </details>
+    </section>
+
+    <section id="policies">
+      <h2>Budget policies</h2>
+      <p class="meta">A policy binds subjects to a budget with a rate table.
+        No <code>overage</code> = hard enforcement (deny past the limit);
+        <code>overage: {}</code> = soft (traffic flows, flagged over).</p>
+      <div id="policy-list"></div>
+      <details>
+        <summary>New policy</summary>
+        <div class="form-grid">
+          <label>Budget <select id="policy-budget"></select></label>
+          <label>Rate <select id="policy-rate"></select></label>
+          <label>Subject kind <select id="policy-kind">
+            <option>user</option><option>group</option>
+            <option>organization</option><option>tenant</option>
+          </select></label>
+          <label>Subject name <input id="policy-subject" placeholder="openclaw_app"></label>
+          <label class="toggle">
+            <input type="checkbox" id="policy-soft"> soft overage
+          </label>
+          <button id="policy-create" type="button">Create policy</button>
+        </div>
+      </details>
     </section>
 
     <section id="enforcement">
-      <h2>Budget enforcement</h2>
-      <p class="meta">The gateway asks the metering relay for the subject's
-        balance before every call. With enforcement on, an exhausted budget
-        makes that answer <code>hasAccess: false</code> and the gateway
-        returns HTTP 402 (Payment Required). With it off, the relay answers "allowed" and traffic
-        keeps flowing while usage is still metered and shown above.</p>
+      <h2>Enforcement</h2>
+      <p class="meta">The gateway's pre-request check asks the converter relay,
+        which folds the Redis admission flags (<code>deny</code> beats
+        <code>over</code> beats <code>allow</code>). With the toggle off the
+        relay answers "allowed" — traffic keeps flowing while usage is still
+        metered. Accounting is asynchronous: expect one overshoot request
+        after the balance goes negative.</p>
       <label class="toggle">
         <input type="checkbox" id="enforce" checked>
         <span>Block traffic over budget</span>
       </label>
       <span id="enforce-status" class="status"></span>
-    </section>
-
-    <section id="subs">
-      <h2>Subscriptions</h2>
-      <ul id="sub-list"></ul>
+      <div class="form-grid">
+        <label>User <input id="admit-user" placeholder="openclaw_app"></label>
+        <button id="admit-check" type="button">Check admission state</button>
+      </div>
+      <div id="admit-result"></div>
     </section>
 
     <footer>
-      <p>Changing a price creates the next plan version, publishes it and moves
-        active subscriptions onto it with immediate timing. Usage already
-        recorded is not re-priced.</p>
+      <p>AI Metering Service PoC — opendatahub-io/ai-metering-service (v2).
+        Management API has no authentication yet (see the ADR gap analysis);
+        this UI adds none.</p>
     </footer>
   </main>
   <script src="/static/app.js"></script>

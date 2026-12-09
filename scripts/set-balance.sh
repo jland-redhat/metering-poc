@@ -1,196 +1,72 @@
 #!/usr/bin/env bash
-# Set a MaaS user's OpenMeter budget for the demo.
+# Set (or list) the demo budget's BU limit in the AI Metering Service.
+#
+# A budget PUT re-derives the Redis balance and admission flags from the
+# ledger, so raising the limit immediately lifts a deny — that is the
+# "top up the wallet" demo move.
 #
 # Usage:
-#   ./scripts/set-balance.sh
-#   ./scripts/set-balance.sh --user cluster_admin --tokens 50
-#   ./scripts/set-balance.sh --user cluster_admin --dollars 25.00
+#   ./scripts/set-balance.sh --limit 5000        # set demo-monthly limit
+#   ./scripts/set-balance.sh --budget <name> --limit 200
+#   ./scripts/set-balance.sh --list              # budgets + utilization
 #
-# The script ensures the customer, meter, feature and metered entitlement exist,
-# then replaces the subject's entitlement with one that issues the requested
-# grant, and resets its usage period as of now. The reset is what zeroes the
-# usage already counted in the month, so the value endpoint reports
-# balance == the grant and hasAccess == true right after the run.
-#
-# Token mode uses the inference_tokens feature (tokens_total meter). Dollar
-# mode uses the inference_cost feature (cost_usd meter), which counts the cost
-# field that the metering relay adds to each gateway event.
-#
-# It port-forwards svc/openmeter-api, so it only needs a valid oc session.
-
+# Port-forwards svc/ai-metering-service; needs only a valid oc session.
 set -euo pipefail
 
 NAMESPACE="${NAMESPACE:-metering}"
-LOCAL_PORT="${LOCAL_PORT:-48888}"
-USER_NAME="${USER_NAME:-cluster_admin}"
-TOKENS="${TOKENS:-50}"
-MODE="tokens"
+TENANT="${TENANT:-maas}"
+BUDGET_NAME="${BUDGET_NAME:-demo-monthly}"
+LOCAL_PORT="${LOCAL_PORT:-48891}"
+LIMIT=""
+LIST=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --user) USER_NAME="$2"; shift 2 ;;
-    --tokens) TOKENS="$2"; MODE="tokens"; shift 2 ;;
-    --dollars) TOKENS="$2"; MODE="dollars"; shift 2 ;;
-    --namespace) NAMESPACE="$2"; shift 2 ;;
-    --local-port) LOCAL_PORT="$2"; shift 2 ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
+    --budget) BUDGET_NAME="$2"; shift 2 ;;
+    --limit) LIMIT="$2"; shift 2 ;;
+    --list) LIST=1; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
-if [[ "${MODE}" == "dollars" ]]; then
-  FEATURE_KEY="inference_cost"
-  METER_SLUG="cost_usd"
-  METER_JSON='{
-  "slug": "cost_usd",
-  "name": "Inference cost",
-  "description": "Priced cost in USD of each gateway request",
-  "aggregation": "SUM",
-  "eventType": "inference.tokens.used",
-  "valueProperty": "$.cost"
-}'
-  FEATURE_JSON="{
-  \"key\": \"${FEATURE_KEY}\",
-  \"name\": \"Inference cost (USD)\",
-  \"meterSlug\": \"cost_usd\"
-}"
-  if [[ ! "${TOKENS}" =~ ^[0-9]+([.][0-9]+)?$ || "${TOKENS}" =~ ^0+([.]0+)?$ ]]; then
-    echo "--dollars must be a positive number" >&2
-    exit 2
-  fi
-else
-  FEATURE_KEY="inference_tokens"
-  METER_SLUG="tokens_total"
-  METER_JSON='{
-  "slug": "tokens_total",
-  "name": "Inference tokens",
-  "description": "Total tokens reported by the AI gateway",
-  "aggregation": "SUM",
-  "eventType": "inference.tokens.used",
-  "valueProperty": "$.total_tokens"
-}'
-  FEATURE_JSON="{
-  \"key\": \"${FEATURE_KEY}\",
-  \"name\": \"Inference tokens\",
-  \"meterSlug\": \"tokens_total\"
-}"
-  if [[ ! "${TOKENS}" =~ ^[0-9]+$ || "${TOKENS}" -eq 0 ]]; then
-    echo "--tokens must be a positive integer" >&2
-    exit 2
-  fi
-fi
-
-if [[ ! "${USER_NAME}" =~ ^[a-z0-9]+(_[a-z0-9]+)*$ ]]; then
-  echo "username '${USER_NAME}' is not a valid OpenMeter key" >&2
-  echo "it must match ^[a-z0-9]+(?:_[a-z0-9]+)*\$ (lowercase, digits, underscores)" >&2
-  exit 2
-fi
-
-API="http://127.0.0.1:${LOCAL_PORT}"
+API="http://127.0.0.1:$LOCAL_PORT"
 PF_LOG="$(mktemp)"
-RESP_FILE="$(mktemp)"
-PF_PID=""
-
-cleanup() {
-  if [[ -n "${PF_PID}" ]]; then
-    kill "${PF_PID}" 2>/dev/null || true
-  fi
-  rm -f "${PF_LOG}" "${RESP_FILE}"
-}
-trap cleanup EXIT
-
-oc port-forward -n "${NAMESPACE}" svc/openmeter-api "${LOCAL_PORT}:6443" >"${PF_LOG}" 2>&1 &
+oc port-forward -n "$NAMESPACE" svc/ai-metering-service "$LOCAL_PORT:8080" >"$PF_LOG" 2>&1 &
 PF_PID=$!
+trap 'kill $PF_PID 2>/dev/null || true' EXIT
 
-for _ in $(seq 1 30); do
-  if curl -fsS "${API}/api/v1/meters" >/dev/null 2>&1; then
-    break
-  fi
+for i in $(seq 1 20); do
+  curl -sf "$API/health" >/dev/null 2>&1 && break
   sleep 1
 done
-
-if ! curl -fsS "${API}/api/v1/meters" >/dev/null 2>&1; then
-  echo "OpenMeter API did not become reachable on ${API}" >&2
-  cat "${PF_LOG}" >&2
+if ! curl -sf "$API/health" >/dev/null; then
+  echo "Metering Service API did not become reachable on ${API}" >&2
   exit 1
 fi
 
-request() {
-  # request METHOD PATH [BODY] -> prints body; fails on non-2xx
-  local method="$1" path="$2" body="${3:-}"
-  local code
-  if [[ -n "${body}" ]]; then
-    code=$(curl -sS -o "${RESP_FILE}" -w '%{http_code}' -X "${method}" \
-      "${API}${path}" -H 'Content-Type: application/json' -d "${body}")
-  else
-    code=$(curl -sS -o "${RESP_FILE}" -w '%{http_code}' -X "${method}" "${API}${path}")
-  fi
-  if [[ "${code}" != 2* ]]; then
-    echo "${method} ${path} returned ${code}: $(cat "${RESP_FILE}")" >&2
-    return 1
-  fi
-  cat "${RESP_FILE}"
-}
+hdr=(-H "X-Tenant: $TENANT" -H "content-type: application/json")
 
-# Meter and feature are idempotent prerequisites; ignore "already exists".
-curl -sS -o /dev/null -X POST "${API}/api/v1/meters" -H 'Content-Type: application/json' -d "${METER_JSON}" || true
-curl -sS -o /dev/null -X POST "${API}/api/v1/features" -H 'Content-Type: application/json' -d "${FEATURE_JSON}" || true
-
-# Customer must exist before the entitlement. 404 means create it.
-CUSTOMER_CODE=$(curl -sS -o "${RESP_FILE}" -w '%{http_code}' "${API}/api/v1/customers/${USER_NAME}")
-if [[ "${CUSTOMER_CODE}" == "404" ]]; then
-  echo "Creating customer ${USER_NAME}"
-  request POST /api/v1/customers "{
-    \"name\": \"${USER_NAME}\",
-    \"key\": \"${USER_NAME}\",
-    \"usageAttribution\": { \"subjectKeys\": [\"${USER_NAME}\"] }
-  }" >/dev/null
-elif [[ "${CUSTOMER_CODE}" != 2* ]]; then
-  echo "GET customer returned ${CUSTOMER_CODE}: $(cat "${RESP_FILE}")" >&2
+BUDGET_ID=$(curl -sf "$API/api/v1/budgets" "${hdr[@]}" | jq -r --arg n "$BUDGET_NAME" '.items[] | select(.spec.name==$n) | .metadata.id' | head -1)
+if [[ -z "$BUDGET_ID" ]]; then
+  echo "budget '$BUDGET_NAME' not found — run ./scripts/seed-ai-metering.sh first" >&2
   exit 1
 fi
 
-# Drop any existing entitlement for this feature. There is no PATCH, and a
-# second metered entitlement for the same feature would make the value lookup
-# ambiguous.
-EXISTING_IDS=$(request GET "/api/v1/subjects/${USER_NAME}/entitlements" \
-  | python3 -I -c 'import json,sys
-for e in json.load(sys.stdin):
-    if e.get("featureKey") == sys.argv[1]:
-        print(e["id"])' "${FEATURE_KEY}")
-for id in ${EXISTING_IDS}; do
-  echo "Deleting entitlement ${id}"
-  request DELETE "/api/v1/subjects/${USER_NAME}/entitlements/${id}" >/dev/null
-done
-
-if [[ "${MODE}" == "dollars" ]]; then
-  echo "Creating entitlement for ${USER_NAME} with balance \$${TOKENS}"
-else
-  echo "Creating entitlement for ${USER_NAME} with balance ${TOKENS} tokens"
+if [[ $LIST -eq 1 ]]; then
+  echo "budgets (X-Tenant: $TENANT):"
+  curl -sf "$API/api/v1/utilization" "${hdr[@]}" | jq -r '.items[] | "- \(.budget_name): limit=\(.limit) opening=\(.opening) spent=\(.spent) remaining=\(.remaining) overage=\(.overage) burn=\(.burn_rate // "n/a")/day exhaustion=\(.projected_exhaustion // "none")"'
+  exit 0
 fi
-request POST "/api/v1/subjects/${USER_NAME}/entitlements" "{
-  \"type\": \"metered\",
-  \"featureKey\": \"${FEATURE_KEY}\",
-  \"usagePeriod\": { \"interval\": \"MONTH\" },
-  \"issueAfterReset\": ${TOKENS}
-}" >/dev/null
 
-# A new entitlement keeps the month's usage anchor, so tokens already burned
-# this month still count against the fresh grant. Reset the usage period to now
-# so the grant is actually available.
-NEW_ID=$(request GET "/api/v1/subjects/${USER_NAME}/entitlements" \
-  | python3 -I -c 'import json,sys
-for e in json.load(sys.stdin):
-    if e.get("featureKey") == sys.argv[1]:
-        print(e["id"])' "${FEATURE_KEY}")
-EFFECTIVE_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-request POST "/api/v1/subjects/${USER_NAME}/entitlements/${NEW_ID}/reset" \
-  "{\"effectiveAt\":\"${EFFECTIVE_AT}\"}" >/dev/null
+if [[ -z "$LIMIT" ]]; then
+  echo "nothing to do: pass --limit <BU> or --list" >&2
+  exit 1
+fi
 
-VALUE=$(request GET "/api/v1/subjects/${USER_NAME}/entitlements/${FEATURE_KEY}/value")
-
-echo
-echo "subject: ${USER_NAME}"
-echo "${VALUE}" | python3 -I -c 'import json, sys
-v = json.load(sys.stdin)
-for k in ("balance", "usage", "overage", "hasAccess"):
-    print("%-10s %s" % (k + ":", v.get(k)))'
+# Read the current spec, replace the limit, PUT it back.
+SPEC=$(curl -sf "$API/api/v1/budgets/$BUDGET_ID" "${hdr[@]}" | jq '.spec')
+NEW_SPEC=$(jq --argjson l "$LIMIT" '.limit = $l' <<<"$SPEC")
+curl -sf -X PUT "$API/api/v1/budgets/$BUDGET_ID" "${hdr[@]}" -d "$NEW_SPEC" >/dev/null
+echo "budget $BUDGET_NAME limit set to $LIMIT BU"
+curl -sf "$API/api/v1/budgets/$BUDGET_ID/utilization" "${hdr[@]}" | \
+  jq -r '"utilization: opening=\(.opening) spent=\(.spent) remaining=\(.remaining) overage=\(.overage)"'

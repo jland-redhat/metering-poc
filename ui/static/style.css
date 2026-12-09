@@ -166,3 +166,7 @@ td.model.ok { color: var(--ok); }
   td input[type="number"] { width: 100px; }
   .form-grid { grid-template-columns: 1fr; }
 }
+
+.err-text { color: var(--err); font-weight: 600; }
+#rate-list table, #policy-list table { margin-bottom: 16px; }
+#catalog-results table { margin-top: 8px; }

@@ -19,7 +19,7 @@
 # script must be re-run after a reconcile.
 #
 # Usage:
-#   ./scripts/enable-maas-metering.sh [--url http://openmeter-metering-proxy.metering.svc.cluster.local:6443]
+#   ./scripts/enable-maas-metering.sh [--url http://ai-metering-converter.metering.svc.cluster.local:6443]
 #                                     [--feature inference_tokens]
 #                                     [--chain post-auth] [--key extproc.yaml]
 #                                     [--namespace models-as-a-service]
@@ -46,13 +46,14 @@ CONFIG_KEY="${CONFIG_KEY:-extproc.yaml}"
 # Port 6443, not 80/443: the payload-processing NetworkPolicy only allows DNS
 # and TCP 443/6443 egress, and OVN applies the policy after service DNAT, so
 # port 80 would be blocked once translated to the pod port.
-METERING_URL="${METERING_URL:-http://openmeter-api.metering.svc.cluster.local:6443}"
+METERING_URL="${METERING_URL:-http://ai-metering-converter.metering.svc.cluster.local:6443}"
 FEATURE_KEY="${FEATURE_KEY:-inference_tokens}"
 SOURCE_NAME="${SOURCE_NAME:-maas-gateway}"
 # Used when no identity header is available to the filter. The ipp chain never
 # sees the x-maas-* headers (see ADR 0001), so this value is what gateway
-# traffic is metered as. Must satisfy the OpenMeter customer-key regex
-# ^[a-z0-9]+(?:_[a-z0-9]+)*$ (no hyphens).
+# traffic is metered as. The AI Metering Service accepts any non-empty user
+# string; keep the normalized underscore form for continuity with the
+# openmeter-poc branch.
 DEFAULT_USERNAME="${DEFAULT_USERNAME:-openclaw_app}"
 
 while [[ $# -gt 0 ]]; do

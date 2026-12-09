@@ -1,0 +1,152 @@
+# AI Metering Service — PoC setup and demo runbook
+
+Installs [opendatahub-io/ai-metering-service](https://github.com/opendatahub-io/ai-metering-service/tree/v2)
+(the ODH-ADR-0001 Tokenomics implementation) on the cluster the current `oc`
+session is logged into, wires the MaaS gateway's existing praxis
+`external_metering` filter to it through a converter relay, and drives the
+budget-exhaustion demo end to end.
+
+For what the implementation is missing relative to the ADR, see
+[adr-gap-analysis.md](adr-gap-analysis.md).
+
+## Architecture
+
+```mermaid
+flowchart TB
+  subgraph gw["MaaS gateway (openshift-ingress)"]
+    ENV["Envoy"]
+    EPP["Praxis ExtProc<br/>external_metering + token_count"]
+    LUA["Lua 429→402 rewrite"]
+  end
+  subgraph meter["metering namespace"]
+    CONV["Converter relay<br/>ai-metering-converter :6443"]
+    SVC["AI Metering Service<br/>ai-metering-service :8080"]
+    PG[("PostgreSQL")]
+    RD[("Redis<br/>admission flags + balances")]
+    UI["Operator UI<br/>ai-metering-ui :8080"]
+  end
+
+  ENV --> EPP
+  EPP -->|"balance check GET<br/>entitlements value"| CONV
+  EPP -->|"CloudEvent inference.tokens.used"| CONV
+  CONV -->|"reshaped CE<br/>aigateway.usage.v1"| SVC
+  CONV -->|"read admit flags"| RD
+  SVC --> PG
+  SVC -->|"write flags + balances"| RD
+  UI --> SVC
+  UI --> CONV
+  ENV --> LUA
+```
+
+The converter relay is the PoC stand-in for the ADR's OTEL Collector (event
+transformation) and admission crate (flag read): the praxis filter emits a
+GenAI-shaped CloudEvent and expects an OpenMeter-shaped balance answer, and
+the relay translates both directions.
+
+## Install
+
+```sh
+# 1. service + postgres + redis (schema applied, guarded)
+./scripts/install-ai-metering.sh
+
+# 2. seed one tenant: rate, budget, policy
+./scripts/seed-ai-metering.sh                 # hard enforcement
+./scripts/seed-ai-metering.sh --soft          # or soft overage
+
+# 3. gateway wiring
+oc apply -f deploy/extproc/budget-status-402.yaml
+./scripts/enable-maas-metering.sh
+# provider-side chain (models-as-a-service), if that is where traffic flows:
+./scripts/enable-maas-metering.sh \
+  --namespace models-as-a-service \
+  --configmap payload-processing-external-model-plugins \
+  --deployment payload-processing-external-model \
+  --chain post-auth
+
+# 4. UI (binary build into the internal registry, then deploy)
+oc new-build -n metering --name ai-metering-ui --strategy docker --binary
+oc start-build -n metering ai-metering-ui --from-dir ui --wait
+oc apply -f deploy/ui/ui.yaml
+
+# 5. converter (same flow)
+oc new-build -n metering --name ai-metering-converter --strategy docker --binary
+oc start-build -n metering ai-metering-converter --from-dir converter --wait
+oc apply -f deploy/converter/converter.yaml
+```
+
+Notes:
+
+- **Image**: `quay.io/opendatahub/odh-ai-metering-service:odh-stable` (Tekton
+  push pipeline). The install script falls back to a local binary build from
+  a v2 checkout (`--src /path/to/checkout`, default clones to
+  `/tmp/ai-metering-service`) if the tag is missing.
+- **Schema**: `migrations/schema.sql` is applied manually (upstream has no
+  migration runner) and its `CREATE TABLE`s are not idempotent — the script
+  guards with `to_regclass('usage')`.
+- **Catalog**: the LiteLLM pricing file (~5MB, too big for a ConfigMap) is
+  fetched by an initContainer; on failure the service continues without
+  `/api/v1/catalog-rates` data. Catalog entries use LiteLLM model names and
+  carry a `provider` dimension — they will not match the gateway's events,
+  which carry only `model` with the MaaS model string. Seeded rates therefore
+  use a bare `{model: ...}` resource map.
+- **No auth**: the service authenticates nobody (see the gap analysis). The
+  Route is PoC convenience; management endpoints need only `X-Tenant`.
+- **Re-injection**: `ai-gateway-controller` re-renders the ExtProc ConfigMap
+  on resync (~5m) despite the `opendatahub.io/managed=false` annotation —
+  re-run `enable-maas-metering.sh` when the filters disappear.
+
+## Demo
+
+```sh
+# one request lands end to end: event priced, flag written
+./scripts/smoke-test.sh
+
+# shrink the wallet, then drive traffic until the 402 cutoff
+./scripts/set-balance.sh --limit 300
+./scripts/traffic-test.sh --count 20
+#   first calls 200 ... then HTTP 402 (budget exhausted)
+
+# top up: budget PUT re-derives balance + flags, deny lifts immediately
+./scripts/set-balance.sh --limit 5000
+
+# meter without blocking (toggle), from the UI or:
+curl -X POST http://<converter-svc>:6443/api/enforcement \
+  -H 'content-type: application/json' -d '{"enforce": false}'
+```
+
+What to expect, in order:
+
+1. Requests return 200 while `remaining > 0`.
+2. An event pushes the balance negative; the service writes the `deny` flag
+   (hard) or `over` (soft). Accounting is asynchronous — expect one overshoot
+   request; that is the ADR's accepted window.
+3. The next balance check folds `deny` → `hasAccess: false` → the filter
+   replies 429 → the Lua rewrite makes it **402**.
+4. Verify state: `./scripts/set-balance.sh --list` (utilization),
+   `oc exec -n metering deploy/ai-metering-redis -- redis-cli --scan --pattern 'ai-metering:*'`,
+   or the UI's admission-state check.
+
+## Objects created by the seed
+
+| Object | Value |
+|---|---|
+| Rate `maas-gateway` | one item, resource `{model: publishers/llm/models/facebook/opt-125m}`, costs `input_tokens: 3`, `output_tokens: 15` BU |
+| Budget `demo-monthly` | limit 5000 BU, `P1M`, `drain` renewal |
+| BudgetPolicy | subjects `user:openclaw_app` and `tenant:maas`, hard enforcement (`--soft` adds `overage: {}`) |
+
+All management calls carry `X-Tenant: maas`. The tenant string must match the
+converter's `TENANT_ID` — it is what lands in `data.identity.tenant` on every
+converted event.
+
+## Troubleshooting
+
+- **Filters vanished from the ExtProc ConfigMap** — controller resync;
+  re-run `enable-maas-metering.sh`.
+- **Events not appearing in `/api/v1/usage`** — check the converter log
+  (`oc logs -n metering deploy/ai-metering-converter`) for reshape/forward
+  errors, and the service log for ingest validation (tenant/user must be
+  non-empty).
+- **Flags stuck** — the reconcile loop rebuilds Redis from the ledger every
+  10m; set balances only via the API (`set-balance.sh`), never redis-cli.
+- **405/404 on `DELETE /api/v1/usage`** — it is debug-build only; the
+  deployment passes `--debug`.

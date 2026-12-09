@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Send one inference request through the MaaS gateway and confirm that the
-# external_metering filter reported the token usage to OpenMeter.
+# Send one inference request through the MaaS gateway and confirm the usage
+# event reached the AI Metering Service (via the converter relay) and the
+# admission flags landed in Redis.
 #
 # Usage:
 #   MAAS_API_KEY=<key> ./scripts/smoke-test.sh [--model publishers/llm/models/facebook/opt-125m]
 #
 # If MAAS_API_KEY is unset the script uses the current oc session token
-# (oc whoami -t), which the gateway accepts for cluster users. Get a
-# subscription key from maas-api (see the MaaS documentation) for a
-# non-admin identity.
+# (oc whoami -t), which the gateway accepts for cluster users.
+#
+# Uses the cluster the current oc session is logged into; GATEWAY_URL must
+# match it (override with GATEWAY_URL=... for a different gateway).
 
 set -euo pipefail
 
-GATEWAY_URL="${GATEWAY_URL:-https://maas.apps.jland-odh-nt-c-pool-zgvss.aws.rh-ods.com}"
+GATEWAY_URL="${GATEWAY_URL:-https://rh-ai.apps.rosa.client-2.j1cn.p3.openshiftapps.com}"
 MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
 NAMESPACE="${NAMESPACE:-metering}"
-LOCAL_PORT="${LOCAL_PORT:-48888}"
+TENANT="${TENANT:-maas}"
+LOCAL_PORT="${LOCAL_PORT:-48892}"
 EXTPROC_NAMESPACE="${EXTPROC_NAMESPACE:-openshift-ingress}"
 EXTPROC_DEPLOYMENT="${EXTPROC_DEPLOYMENT:-payload-processing}"
 
@@ -23,7 +26,12 @@ if [[ -z "${MAAS_API_KEY:-}" ]]; then
   MAAS_API_KEY="$(oc whoami -t)"
 fi
 
-FROM="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --model) MODEL="$2"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
 
 echo "Sending chat completion through MaaS"
 response=$(curl -skS -w '\n%{http_code}' -X POST "${GATEWAY_URL}/v1/chat/completions" \
@@ -48,31 +56,34 @@ if [[ "${code}" != 2* ]]; then
 fi
 
 PF_LOG="$(mktemp)"
-# The service port is 6443 (see deploy/openmeter/values-openshift.yaml).
-oc port-forward -n "${NAMESPACE}" svc/openmeter-api "${LOCAL_PORT}:6443" >"${PF_LOG}" 2>&1 &
+oc port-forward -n "${NAMESPACE}" svc/ai-metering-service "${LOCAL_PORT}:8080" >"${PF_LOG}" 2>&1 &
 PF_PID=$!
 trap 'kill ${PF_PID} 2>/dev/null || true; rm -f "${PF_LOG}"' EXIT
 
 for _ in $(seq 1 30); do
-  curl -fsS "http://127.0.0.1:${LOCAL_PORT}/api/v1/meters" >/dev/null 2>&1 && break
+  curl -fsS "http://127.0.0.1:${LOCAL_PORT}/health" >/dev/null 2>&1 && break
   sleep 1
 done
 
-echo "Querying events emitted by the gateway"
-for _ in $(seq 1 20); do
-  events=$(curl -fsS "http://127.0.0.1:${LOCAL_PORT}/api/v1/events?from=${FROM}&to=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true)
-  printf '%s' "${events}" | grep -q '"source":"maas-gateway"' && break
+echo "Querying usage (group_by=model, range=24h)"
+# Accounting is asynchronous: the event must settle (price + persist + flag
+# write) before it shows up here — poll for it.
+result=""
+for _ in $(seq 1 30); do
+  result=$(curl -fsS -H "X-Tenant: ${TENANT}" \
+    "http://127.0.0.1:${LOCAL_PORT}/api/v1/usage?range=24h&group_by=model" || true)
+  printf '%s' "${result}" | jq -e --arg m "$MODEL" \
+    '.data[] | select(.dimensions.model==$m) | select(.requests >= 1)' >/dev/null 2>&1 && break
   sleep 2
 done
-printf '%s\n' "${events}"
+printf '%s\n' "${result}" | jq . 2>/dev/null || printf '%s\n' "${result}"
 
-echo "Querying meter tokens_total by subject"
-for _ in $(seq 1 20); do
-  result=$(curl -fsS "http://127.0.0.1:${LOCAL_PORT}/api/v1/meters/tokens_total/query?from=$(date -u +%Y-%m-%dT00:00:00Z)&to=$(date -u +%Y-%m-%dT23:59:59Z)&groupBy=subject" || true)
-  printf '%s' "${result}" | grep -q '"value"' && break
-  sleep 2
-done
-printf '%s\n' "${result}"
+echo "Admission flags in Redis:"
+oc exec -n "${NAMESPACE}" deploy/ai-metering-redis -- \
+  redis-cli --scan --pattern "ai-metering:${TENANT}:admit:*" || true
+
+echo "Converter log lines:"
+oc logs -n "${NAMESPACE}" deploy/ai-metering-converter --tail=30 || true
 
 echo "ExtProc metering log lines:"
 oc logs -n "${EXTPROC_NAMESPACE}" "deploy/${EXTPROC_DEPLOYMENT}" --tail=200 \

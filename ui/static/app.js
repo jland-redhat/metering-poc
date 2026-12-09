@@ -1,326 +1,272 @@
-const state = { rows: [] };
+/* AI Metering Service PoC — manage page.
+ *
+ * Talks to this app's /api/service/* and /api/converter/* proxies (the app
+ * injects X-Tenant). All costs are Budget Units (BU).
+ */
 
 const $ = (sel) => document.querySelector(sel);
 
-function banner(message, kind) {
+async function api(method, path, body) {
+  const opts = { method, headers: { "content-type": "application/json" } };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const resp = await fetch(path, opts);
+  if (!resp.ok) {
+    let detail = "";
+    try { detail = (await resp.json()).error || ""; } catch (_) { /* ignore */ }
+    throw new Error(`${resp.status} ${resp.statusText} ${detail}`);
+  }
+  if (resp.status === 204) return null;
+  return resp.json();
+}
+
+function banner(msg, ok = false) {
   const el = $("#banner");
-  if (!message) {
-    el.hidden = true;
-    return;
+  el.textContent = msg;
+  el.classList.toggle("ok", ok);
+  el.classList.toggle("err", !ok);
+  el.hidden = !msg;
+}
+const status = (sel, msg, ok) => {
+  const el = $(sel);
+  el.textContent = msg;
+  el.className = `status ${ok ? "ok" : "err"}`;
+};
+
+function fmt(n) {
+  if (n === null || n === undefined) return "—";
+  if (typeof n !== "number") return n;
+  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+/* ------------------------------------------------------------------ rates */
+
+async function loadRates() {
+  const listing = await api("GET", "/api/service/rates");
+  const wrap = $("#rate-list");
+  wrap.innerHTML = "";
+  for (const rate of listing.items || []) {
+    const { metadata, spec } = rate;
+    const table = document.createElement("table");
+    const rows = (spec.items || []).map((item) => {
+      const costs = Object.entries(item.costs || {})
+        .map(([k, v]) => `<code>${k}</code> ${fmt(v)}`).join(", ");
+      return `<tr><td><code>${JSON.stringify(item.resource || {})}</code></td><td>${costs}</td></tr>`;
+    }).join("");
+    table.innerHTML = `
+      <thead><tr><th colspan="2">${spec.name}
+        <span class="meta">(${metadata.id.slice(0, 8)})</span></th></tr></thead>
+      <tbody>${rows}</tbody>`;
+    wrap.appendChild(table);
   }
-  el.hidden = false;
-  el.className = `banner ${kind || ""}`;
-  el.textContent = message;
 }
 
-function setStatus(message, kind) {
-  const el = $("#status");
-  el.textContent = message || "";
-  el.className = `status ${kind || ""}`;
+async function createRate() {
+  const body = {
+    name: $("#rate-name").value.trim(),
+    items: [{
+      resource: { model: $("#rate-model").value.trim() },
+      costs: {
+        input_tokens: Number($("#rate-input").value),
+        output_tokens: Number($("#rate-output").value),
+      },
+    }],
+  };
+  if (!body.name || !body.items[0].resource.model) {
+    banner("rate name and model are required"); return;
+  }
+  try {
+    await api("POST", "/api/service/rates", body);
+    banner(`rate ${body.name} created`, true);
+    await loadRates();
+    await loadPolicyRefs();
+  } catch (err) { banner(`create rate: ${err.message}`); }
 }
 
-function render(data) {
-  state.rows = data.rateCards;
-  $("#plan-key").textContent = data.plan.key;
-  $("#plan-version").textContent = data.plan.version;
-  $("#plan-status").textContent = data.plan.status;
-
-  const body = $("#prices tbody");
-  body.replaceChildren();
-
-  for (const row of data.rateCards) {
-    const tr = document.createElement("tr");
-
-    const name = document.createElement("td");
-    const strong = document.createElement("strong");
-    strong.textContent = row.name;
-    name.append(strong);
-    const key = document.createElement("div");
-    key.className = "model";
-    key.textContent = row.key;
-    name.append(key);
-
-    const meter = document.createElement("td");
-    meter.className = "model";
-    meter.textContent = row.meterSlug || "";
-
-    const model = document.createElement("td");
-    model.className = "model";
-    model.textContent = row.model;
-
-    const price = document.createElement("td");
-    const input = document.createElement("input");
-    input.type = "number";
-    input.min = "0";
-    input.step = "0.0001";
-    input.value = row.amount;
-    input.dataset.key = row.key;
-    input.dataset.original = row.amount;
-    input.setAttribute("aria-label", `Unit price for ${row.name}`);
-    input.addEventListener("input", () => {
-      input.classList.toggle("dirty", input.value !== input.dataset.original);
+async function searchCatalog() {
+  const model = $("#catalog-model").value.trim();
+  const params = new URLSearchParams();
+  if (model) params.set("model", model);
+  const listing = await api("GET", `/api/service/catalog-rates?${params}`);
+  const wrap = $("#catalog-results");
+  wrap.innerHTML = "";
+  const table = document.createElement("table");
+  table.innerHTML = `
+    <thead><tr><th>Resource</th><th>Costs (BU)</th><th></th></tr></thead>
+    <tbody>${(listing.items || []).map((entry, i) => {
+      const spec = entry.spec || entry;
+      const costs = Object.entries(spec.costs || {})
+        .map(([k, v]) => `<code>${k}</code> ${fmt(v)}`).join(", ");
+      return `<tr><td><code>${JSON.stringify(spec.resource || {})}</code></td>
+        <td>${costs}</td>
+        <td><button data-i="${i}" class="catalog-copy secondary">Copy as rate</button></td></tr>`;
+    }).join("")}</tbody>`;
+  wrap.appendChild(table);
+  table.querySelectorAll(".catalog-copy").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const entry = (listing.items || [])[Number(btn.dataset.i)];
+      const spec = entry.spec || entry;
+      const name = prompt("New rate name", `catalog-${(spec.resource || {}).model || "rate"}`);
+      if (!name) return;
+      try {
+        await api("POST", "/api/service/rates", { name, items: [spec] });
+        banner(`rate ${name} created from catalog`, true);
+        await loadRates();
+        await loadPolicyRefs();
+      } catch (err) { banner(`copy catalog rate: ${err.message}`); }
     });
-    price.append(input);
-
-    const per1k = document.createElement("td");
-    per1k.className = "model num";
-    per1k.textContent = row.per1k == null ? "—" : `$${row.per1k}`;
-
-    const per1m = document.createElement("td");
-    per1m.className = "model num";
-    per1m.textContent = row.per1m == null ? "—" : `$${row.per1m}`;
-
-    tr.append(name, meter, model, price, per1k, per1m);
-    body.append(tr);
-  }
-
-  const subs = $("#sub-list");
-  subs.replaceChildren();
-  for (const sub of data.subscriptions) {
-    const li = document.createElement("li");
-    li.textContent = `${sub.customer} — ${sub.id} — v${sub.version} — `;
-    const status = document.createElement("span");
-    status.textContent = sub.status;
-    if (sub.status === "active") status.className = "active";
-    li.append(status);
-    subs.append(li);
-  }
-  if (!data.subscriptions.length) {
-    const li = document.createElement("li");
-    li.textContent = "No subscriptions found.";
-    subs.append(li);
-  }
+  });
 }
 
-function renderBudgets(rows) {
-  const body = $("#budget-table tbody");
-  body.replaceChildren();
-
-  for (const row of rows) {
-    const tr = document.createElement("tr");
-
-    const subject = document.createElement("td");
-    const strong = document.createElement("strong");
-    strong.textContent = row.subject;
-    subject.append(strong);
-    if (row.featureKey) {
-      const key = document.createElement("div");
-      key.className = "model";
-      key.textContent = row.featureKey;
-      subject.append(key);
-    }
-
-    const isUsd = row.unit === "USD";
-    const fmt = (v) => (v == null ? "—" : isUsd ? `$${Number(v).toFixed(4)}` : v);
-
-    const usage = document.createElement("td");
-    usage.className = "model";
-    usage.textContent = fmt(row.usage);
-
-    const budget = document.createElement("td");
-    const input = document.createElement("input");
-    input.type = "number";
-    input.min = "0";
-    input.step = isUsd ? "0.01" : "1";
-    input.value = row.budget ?? "";
-    input.dataset.subject = row.subject;
-    input.setAttribute(
-      "aria-label",
-      `Budget for ${row.subject} in ${row.unit || "tokens"}`,
-    );
-    budget.append(input);
-
-    const unit = document.createElement("div");
-    unit.className = "model";
-    unit.textContent = row.unit || "tokens";
-    budget.append(unit);
-
-    const balance = document.createElement("td");
-    balance.className = "model";
-    balance.textContent = fmt(row.balance);
-
-    const spent = document.createElement("td");
-    spent.className = "model";
-    spent.textContent = row.spent == null ? "—" : `$${row.spent}`;
-    const access = document.createElement("td");
-    const badge = document.createElement("span");
-    badge.textContent = row.hasAccess ? "allowed" : "cut off";
-    badge.className = row.hasAccess ? "active" : "denied";
-    access.append(badge);
-
-    const action = document.createElement("td");
-    const save = document.createElement("button");
-    save.type = "button";
-    save.className = "secondary small";
-    save.textContent = "Save budget";
-    save.addEventListener("click", () =>
-      saveBudget(row.subject, row.featureKey, row.unit, input, save),
-    );
-    action.append(save);
-
-    tr.append(subject, usage, budget, balance, spent, access, action);
-    body.append(tr);
-  }
-
-  if (!rows.length) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 7;
-    td.textContent = "No metered entitlements found.";
-    tr.append(td);
-    body.append(tr);
-  }
-}
+/* ---------------------------------------------------------------- budgets */
 
 async function loadBudgets() {
-  try {
-    const res = await fetch("/api/budgets");
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    renderBudgets(data.rows);
-  } catch (err) {
-    banner(`Could not load budgets: ${err.message}`, "err");
+  const listing = await api("GET", "/api/service/utilization");
+  const tbody = $("#budget-table tbody");
+  tbody.innerHTML = "";
+  for (const row of listing.items || []) {
+    const tr = document.createElement("tr");
+    const exhaustion = row.projected_exhaustion
+      ? new Date(row.projected_exhaustion).toISOString().slice(0, 10) : "—";
+    tr.innerHTML = `
+      <td>${row.budget_name}</td>
+      <td><input class="limit-input" data-id="${row.budget_id}" type="number"
+        value="${row.limit}" style="width:90px"></td>
+      <td>${fmt(row.opening)}</td>
+      <td>${fmt(row.spent)}</td>
+      <td class="${row.remaining < 0 ? "err-text" : ""}">${fmt(row.remaining)}</td>
+      <td>${fmt(row.overage)}</td>
+      <td>${fmt(row.burn_rate)}<br><span class="meta">→ ${exhaustion}</span></td>
+      <td><button class="limit-save">Set</button></td>`;
+    tr.querySelector(".limit-save").addEventListener("click", async () => {
+      const input = tr.querySelector(".limit-input");
+      try {
+        const spec = await api("GET", `/api/service/budgets/${row.budget_id}`);
+        spec.limit = Number(input.value);
+        await api("PUT", `/api/service/budgets/${row.budget_id}`, spec);
+        banner(`budget ${row.budget_name} limit set to ${input.value} BU`, true);
+        await loadBudgets();
+      } catch (err) { banner(`set limit: ${err.message}`); }
+    });
+    tbody.appendChild(tr);
   }
 }
 
-async function saveBudget(subject, featureKey, unit, input, button) {
-  button.disabled = true;
-  banner("");
+async function createBudget() {
+  const body = {
+    name: $("#budget-name").value.trim(),
+    limit: Number($("#budget-limit").value),
+    period_start: new Date().toISOString(),
+    period_duration: $("#budget-duration").value.trim() || "P1M",
+    renewal_type: "drain",
+  };
+  if (!body.name || !body.limit) { banner("budget name and limit are required"); return; }
   try {
-    const res = await fetch("/api/budgets", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ subject, featureKey, amount: input.value }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    const label = unit === "USD" ? "$" : "";
-    banner(
-      data.changed
-        ? `Budget for ${subject} (${featureKey}): ${label}${data.oldBudget} → ${label}${data.newBudget}.`
-        : data.message,
-      data.changed ? "ok" : "",
-    );
+    await api("POST", "/api/service/budgets", body);
+    banner(`budget ${body.name} created`, true);
     await loadBudgets();
-  } catch (err) {
-    banner(`Budget change failed: ${err.message}`, "err");
-  } finally {
-    button.disabled = false;
-  }
+    await loadPolicyRefs();
+  } catch (err) { banner(`create budget: ${err.message}`); }
 }
 
-async function load() {
-  setStatus("Loading…");
-  try {
-    const res = await fetch("/api/state");
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    render(data);
-    setStatus("");
-  } catch (err) {
-    setStatus("");
-    banner(`Could not load state: ${err.message}`, "err");
-  }
+/* --------------------------------------------------------------- policies */
+
+async function loadPolicyRefs() {
+  const [budgets, rates] = await Promise.all([
+    api("GET", "/api/service/budgets"),
+    api("GET", "/api/service/rates"),
+  ]);
+  const fill = (sel, items, key) => {
+    const select = $(sel);
+    const current = select.value;
+    select.innerHTML = (items || []).map((r) =>
+      `<option value="${r.spec[key]}">${r.spec[key]}</option>`).join("");
+    if ([...select.options].some((o) => o.value === current)) select.value = current;
+  };
+  fill("#policy-budget", budgets.items, "name");
+  fill("#policy-rate", rates.items, "name");
 }
 
-async function save() {
-  const inputs = [...document.querySelectorAll("#prices input[type=number]")];
-  const prices = {};
-  for (const input of inputs) {
-    if (input.value === "") {
-      banner(`Price for ${input.dataset.key} is empty.`, "err");
-      return;
-    }
-    prices[input.dataset.key] = input.value;
-  }
-
-  $("#save").disabled = true;
-  setStatus("Saving…");
-  banner("");
-  try {
-    const res = await fetch("/api/prices", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prices }),
+async function loadPolicies() {
+  const listing = await api("GET", "/api/service/budget_policies");
+  const wrap = $("#policy-list");
+  wrap.innerHTML = "";
+  const table = document.createElement("table");
+  table.innerHTML = `
+    <thead><tr><th>Budget</th><th>Rate</th><th>Subjects</th><th>Overage</th><th></th></tr></thead>
+    <tbody>${(listing.items || []).map((p) => {
+      const spec = p.spec;
+      const subjects = (spec.subjects || [])
+        .map((s) => `${s.kind}:${s.name}`).join(", ");
+      const overage = spec.overage ? "soft" : "hard";
+      return `<tr><td>${spec.budget_ref}</td><td>${spec.rate_ref}</td>
+        <td>${subjects}</td><td>${overage}</td>
+        <td><button class="policy-delete secondary" data-id="${p.metadata.id}">Delete</button></td></tr>`;
+    }).join("")}</tbody>`;
+  wrap.appendChild(table);
+  table.querySelectorAll(".policy-delete").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        await api("DELETE", `/api/service/budget_policies/${btn.dataset.id}`);
+        banner("policy deleted", true);
+        await loadPolicies();
+      } catch (err) { banner(`delete policy: ${err.message}`); }
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-
-    if (data.changed) {
-      render(data.state);
-      const moved = data.moved.length;
-      const failed = data.errors.length;
-      let message = `Published plan v${data.newVersion} (was v${data.oldVersion}). Moved ${moved} subscription${moved === 1 ? "" : "s"}.`;
-      if (failed) {
-        message += `\n${failed} subscription change${failed === 1 ? "" : "s"} failed:\n` +
-          data.errors.map((e) => `  ${e.customer} ${e.subscription}: ${e.error}`).join("\n");
-      }
-      banner(message, failed ? "err" : "ok");
-      setStatus("");
-    } else {
-      banner(data.message, "");
-      setStatus("");
-    }
-  } catch (err) {
-    setStatus("");
-    banner(`Save failed: ${err.message}`, "err");
-  } finally {
-    $("#save").disabled = false;
-  }
+  });
 }
+
+async function createPolicy() {
+  const body = {
+    budget_ref: $("#policy-budget").value,
+    rate_ref: $("#policy-rate").value,
+    subjects: [{
+      kind: $("#policy-kind").value,
+      name: $("#policy-subject").value.trim(),
+    }],
+    deduct_overage: false,
+  };
+  if ($("#policy-soft").checked) body.overage = {};
+  if (!body.subjects[0].name) { banner("subject name is required"); return; }
+  try {
+    await api("POST", "/api/service/budget_policies", body);
+    banner("policy created", true);
+    await loadPolicies();
+  } catch (err) { banner(`create policy: ${err.message}`); }
+}
+
+/* ----------------------------------------------------------- enforcement */
 
 async function loadEnforcement() {
-  const box = $("#enforce");
-  try {
-    const res = await fetch("/api/enforcement");
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    box.checked = Boolean(data.enforce);
-    setEnforceStatus("");
-  } catch (err) {
-    setEnforceStatus(`Could not read enforcement: ${err.message}`, "err");
-  }
+  const state = await api("GET", "/api/converter/enforcement");
+  $("#enforce").checked = state.enforce;
 }
 
-function setEnforceStatus(message, kind) {
-  const el = $("#enforce-status");
-  el.textContent = message || "";
-  el.className = `status ${kind || ""}`;
+async function setEnforcement(on) {
+  const state = await api("POST", "/api/converter/enforcement", { enforce: on });
+  $("#enforce").checked = state.enforce;
+  status("#enforce-status", state.enforce ? "blocking over budget" : "metering only", true);
 }
 
-async function saveEnforcement(enforce) {
-  const box = $("#enforce");
-  box.disabled = true;
-  try {
-    const res = await fetch("/api/enforcement", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ enforce }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    box.checked = Boolean(data.enforce);
-    setEnforceStatus(
-      data.enforce ? "Enforcement on." : "Enforcement off — traffic is metered but not blocked.",
-      data.enforce ? "ok" : "",
-    );
-  } catch (err) {
-    box.checked = !enforce;
-    setEnforceStatus(`Could not change enforcement: ${err.message}`, "err");
-  } finally {
-    box.disabled = false;
-  }
+async function checkAdmission() {
+  const user = $("#admit-user").value.trim();
+  if (!user) { banner("user is required"); return; }
+  const state = await api("GET", `/api/converter/admission-state?user=${encodeURIComponent(user)}`);
+  const flags = Object.entries(state.flags || {})
+    .map(([k, v]) => `<div><code>${k}</code> → <strong>${v}</strong></div>`).join("");
+  $("#admit-result").innerHTML =
+    `<p>Folded state: <strong>${state.folded}</strong> (${Object.keys(state.flags || {}).length} flag keys)</p>${flags}`;
 }
 
-$("#enforce").addEventListener("change", (e) => saveEnforcement(e.target.checked));
+/* ------------------------------------------------------------------ init */
 
-$("#save").addEventListener("click", save);
-$("#reset").addEventListener("click", () => {
-  load();
-  loadBudgets();
-  loadEnforcement();
+document.addEventListener("DOMContentLoaded", () => {
+  $("#rate-create").addEventListener("click", createRate);
+  $("#catalog-search").addEventListener("click", searchCatalog);
+  $("#budget-create").addEventListener("click", createBudget);
+  $("#policy-create").addEventListener("click", createPolicy);
+  $("#enforce").addEventListener("change", (e) => setEnforcement(e.target.checked));
+  $("#admit-check").addEventListener("click", checkAdmission);
+
+  Promise.all([
+    loadRates(), loadBudgets(), loadPolicies(), loadPolicyRefs(), loadEnforcement(),
+  ]).catch((err) => banner(err.message));
 });
-
-load();
-loadBudgets();
-loadEnforcement();

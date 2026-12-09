@@ -1,0 +1,59 @@
+# Converter relay: praxis external_metering events -> AI Metering Service.
+#
+# Serves port 6443 (ExtProc NetworkPolicy constraint) inside the metering
+# namespace. No public Route — the UI reaches it via the in-cluster Service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-metering-converter
+  namespace: metering
+  labels:
+    app: ai-metering-converter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-metering-converter
+  template:
+    metadata:
+      labels:
+        app: ai-metering-converter
+    spec:
+      containers:
+        - name: converter
+          image: image-registry.openshift-image-registry.svc:5000/metering/ai-metering-converter:latest
+          env:
+            - name: METERING_SERVICE_URL
+              value: http://ai-metering-service.metering.svc.cluster.local:8080
+            - name: REDIS_URL
+              value: redis://ai-metering-redis.metering.svc.cluster.local:6379/0
+            - name: TENANT_ID
+              value: maas
+            - name: PORT
+              value: "6443"
+          ports:
+            - containerPort: 6443
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 6443
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-metering-converter
+  namespace: metering
+spec:
+  selector:
+    app: ai-metering-converter
+  ports:
+    - port: 6443
+      targetPort: 6443

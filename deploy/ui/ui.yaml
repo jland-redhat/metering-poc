@@ -1,160 +1,77 @@
+# Operator UI for the AI Metering Service PoC.
+#
+# One Deployment + Service + Route. Talks to the Metering Service (via the
+# app's server-side proxy, which injects X-Tenant) and the converter relay.
+#
+# Build (binary build into the internal registry):
+#   oc new-build -n metering --name ai-metering-ui --strategy docker --binary
+#   oc start-build -n metering ai-metering-ui --from-dir ui --wait
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: openmeter-price-editor
+  name: ai-metering-ui
   namespace: metering
   labels:
-    app: openmeter-price-editor
+    app: ai-metering-ui
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: openmeter-price-editor
+      app: ai-metering-ui
   template:
     metadata:
       labels:
-        app: openmeter-price-editor
+        app: ai-metering-ui
     spec:
       containers:
-        - name: editor
-          image: image-registry.openshift-image-registry.svc:5000/metering/maas-metering-poc:latest
-          imagePullPolicy: Always
-          ports:
-            - name: http
-              containerPort: 8080
+        - name: ui
+          image: image-registry.openshift-image-registry.svc:5000/metering/ai-metering-ui:latest
           env:
-            - name: OPENMETER_URL
-              value: http://openmeter-api.metering.svc.cluster.local:6443
-            - name: PLAN_KEY
-              value: inference_payg
-            - name: METERING_PROXY_URL
-              value: http://openmeter-metering-proxy.metering.svc.cluster.local:6443
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 3
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 20
-          resources:
-            requests:
-              cpu: 20m
-              memory: 64Mi
-            limits:
-              memory: 192Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: true
-            capabilities:
-              drop: ["ALL"]
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: openmeter-price-editor
-  namespace: metering
-  labels:
-    app: openmeter-price-editor
-spec:
-  selector:
-    app: openmeter-price-editor
-  ports:
-    - name: http
-      port: 8080
-      targetPort: http
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: openmeter-metering-proxy
-  namespace: metering
-  labels:
-    app: openmeter-metering-proxy
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: openmeter-metering-proxy
-  template:
-    metadata:
-      labels:
-        app: openmeter-metering-proxy
-    spec:
-      containers:
-        - name: proxy
-          image: image-registry.openshift-image-registry.svc:5000/metering/maas-metering-poc:latest
-          imagePullPolicy: Always
-          ports:
-            - name: http
-              containerPort: 6443
-          env:
-            - name: OPENMETER_URL
-              value: http://openmeter-api.metering.svc.cluster.local:6443
-            - name: PLAN_KEY
-              value: inference_payg
+            - name: METERING_SERVICE_URL
+              value: http://ai-metering-service.metering.svc.cluster.local:8080
+            - name: CONVERTER_URL
+              value: http://ai-metering-converter.metering.svc.cluster.local:6443
+            - name: TENANT_ID
+              value: maas
             - name: PORT
-              value: "6443"
+              value: "8080"
+          ports:
+            - containerPort: 8080
           readinessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: 8080
             initialDelaySeconds: 3
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 20
+            periodSeconds: 5
           resources:
             requests:
-              cpu: 20m
-              memory: 64Mi
+              cpu: 50m
+              memory: 128Mi
             limits:
-              memory: 192Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: true
-            capabilities:
-              drop: ["ALL"]
+              memory: 256Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: openmeter-metering-proxy
+  name: ai-metering-ui
   namespace: metering
-  labels:
-    app: openmeter-metering-proxy
 spec:
   selector:
-    app: openmeter-metering-proxy
+    app: ai-metering-ui
   ports:
-    # Port 6443 because the gateway ExtProc NetworkPolicy allows egress only on
-    # 443 and 6443, and OVN matches the policy after service DNAT, so the
-    # container itself must listen on the allowed port. 6443 is also bindable
-    # as non-root. The traffic is plain HTTP.
-    - name: http
-      port: 6443
-      targetPort: http
+    - port: 8080
+      targetPort: 8080
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
-  name: openmeter-price-editor
+  name: ai-metering-ui
   namespace: metering
-  labels:
-    app: openmeter-price-editor
 spec:
   to:
     kind: Service
-    name: openmeter-price-editor
+    name: ai-metering-ui
   port:
-    targetPort: http
+    targetPort: 8080
   tls:
     termination: edge
-    insecureEdgeTerminationPolicy: Redirect

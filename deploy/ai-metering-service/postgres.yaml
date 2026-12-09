@@ -1,0 +1,87 @@
+# PostgreSQL for the AI Metering Service (PoC).
+#
+# Plain Deployment + PVC — no operator. The Metering Service connects with
+# sslmode=disable over the in-cluster Service. Schema is applied by
+# scripts/install-ai-metering.sh (migrations/schema.sql is applied manually
+# upstream and its CREATE TABLE statements are not idempotent, hence the
+# to_regclass guard in the script).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ai-metering-postgres
+  namespace: metering
+type: Opaque
+stringData:
+  POSTGRES_USER: metering
+  POSTGRES_PASSWORD: metering
+  POSTGRES_DB: metering
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-metering-postgres
+  namespace: metering
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-metering-postgres
+  namespace: metering
+  labels:
+    app: ai-metering-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-metering-postgres
+  template:
+    metadata:
+      labels:
+        app: ai-metering-postgres
+    spec:
+      containers:
+        - name: postgres
+          # quay.io or registry.redhat.io/rhel9/postgresql-16 both work; the
+          # docker.io fallback avoids pull-secret issues on dev clusters.
+          image: docker.io/library/postgres:16
+          envFrom:
+            - secretRef:
+                name: ai-metering-postgres
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+              subPath: pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "metering", "-d", "metering"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ai-metering-postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-metering-postgres
+  namespace: metering
+spec:
+  selector:
+    app: ai-metering-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
