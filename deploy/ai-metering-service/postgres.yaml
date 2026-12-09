@@ -44,10 +44,11 @@ spec:
       labels:
         app: ai-metering-postgres
     spec:
-      # group-writable volume for the random restricted-SCC UID (postgres
-      # image runs as 999; fsGroup makes the CSI driver chown the PVC group)
-      securityContext:
-        fsGroup: 999
+      # The docker.io postgres image's initdb chowns PGDATA, which the
+      # random restricted-SCC UID cannot do on a PVC. Grant anyuid to this
+      # service account (done by scripts/install-ai-metering.sh) so the
+      # entrypoint chowns as root, then drops to the postgres user.
+      serviceAccountName: ai-metering-postgres
       containers:
         - name: postgres
           # docker.io, not registry.redhat.io: dev clusters often carry no

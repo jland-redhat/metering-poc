@@ -35,6 +35,10 @@ done
 
 echo "== namespace + postgres + redis"
 oc get ns "$NAMESPACE" >/dev/null 2>&1 || oc create ns "$NAMESPACE"
+# anyuid lets the docker.io postgres entrypoint chown its data dir, which
+# the restricted SCC's random UID cannot do on a PVC.
+oc create serviceaccount -n "$NAMESPACE" ai-metering-postgres 2>/dev/null || true
+oc adm policy add-scc-to-user anyuid -z ai-metering-postgres -n "$NAMESPACE"
 oc apply -n "$NAMESPACE" -f "$REPO_ROOT/deploy/ai-metering-service/postgres.yaml"
 oc apply -n "$NAMESPACE" -f "$REPO_ROOT/deploy/ai-metering-service/redis.yaml"
 
