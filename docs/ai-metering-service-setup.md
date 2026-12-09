@@ -114,7 +114,33 @@ curl -X POST http://<converter-svc>:6443/api/enforcement \
   -H 'content-type: application/json' -d '{"enforce": false}'
 ```
 
-What to expect, in order:
+### Verified on jland-2307 (2026-12-09)
+
+Everything through the metering stack:
+
+- install: service + Postgres + Redis + converter + UI running; catalog
+  imported (2423 entries)
+- seed: rate/budget/policy created, Redis balance = limit
+- a synthetic praxis CloudEvent through the converter priced correctly
+  (10 input × 3 + 16 output × 15 = 270 BU), persisted in the ledger, charged
+  to the budget, and both `user:openclaw_app` and `tenant:maas` admission
+  flags written as `allow`
+- the converter's balance check folds the flags and answers the
+  OpenMeter-shaped `hasAccess` response
+
+Three upstream defects were found and worked around along the way (see the
+gap analysis): the budgets schema drift, UUID vs name refs, and the
+relative-range exclusion of today's usage.
+
+**Gateway wiring does not run on this cluster**: it has no
+`models-as-a-service` tenant namespace, no served models, and its
+`payload-processing-plugins` ConfigMap has no `extproc.yaml` chain key —
+`enable-maas-metering.sh` assumes the old cluster's praxis chain layout.
+The converter's contract is the same one the filter used on the old
+cluster, so against a cluster with a MaaS tenant the script and the
+402 flow apply unchanged.
+
+What to expect, in order (on a cluster with a MaaS gateway):
 
 1. Requests return 200 while `remaining > 0`.
 2. An event pushes the balance negative; the service writes the `deny` flag
