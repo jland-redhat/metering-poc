@@ -24,7 +24,9 @@ spec:
     spec:
       containers:
         - name: redis
-          image: registry.redhat.io/ubi9/redis-7
+          # docker.io, not registry.redhat.io: dev clusters often carry no
+          # Red Hat registry pull secret.
+          image: docker.io/library/redis:7
           args: ["redis-server", "--save", "", "--appendonly", "no"]
           ports:
             - containerPort: 6379

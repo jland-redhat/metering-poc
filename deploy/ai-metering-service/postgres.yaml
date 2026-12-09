@@ -44,11 +44,21 @@ spec:
       labels:
         app: ai-metering-postgres
     spec:
+      # group-writable volume for the random restricted-SCC UID (postgres
+      # image runs as 999; fsGroup makes the CSI driver chown the PVC group)
+      securityContext:
+        fsGroup: 999
       containers:
         - name: postgres
-          # quay.io or registry.redhat.io/rhel9/postgresql-16 both work; the
-          # docker.io fallback avoids pull-secret issues on dev clusters.
+          # docker.io, not registry.redhat.io: dev clusters often carry no
+          # Red Hat registry pull secret.
           image: docker.io/library/postgres:16
+          env:
+            # initdb must run inside PGDATA itself under the restricted SCC
+            # (the random UID cannot chown the volume root); a subdirectory
+            # keeps the mount root out of its way.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
           envFrom:
             - secretRef:
                 name: ai-metering-postgres
