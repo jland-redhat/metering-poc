@@ -44,6 +44,7 @@ Comparison of the ADR ([architecture-decision-records PR
 - **Observability** — no ServiceMonitor/PrometheusRule wiring (metrics exist in code; testing-requirements.md notes monitoring as future work). No Loki audit copy of events.
 - **Pacing** — explicitly out of scope in the ADR; also absent (consistent).
 - **Redis republish on reconnect / after data loss** — the ADR requires republishing the full flag set; the reconcile loop (10m interval) covers it only on that cadence, and budget deletion leaves stale balance/admission keys in Redis (e2e tests clean them up manually).
+- **Schema drift (v2, commit d650831)** — `migrations/schema.sql` creates `budgets` without `created_by`/`updated_by`, but the store INSERTs both columns, so budget creation fails with a 500 on a fresh database. `scripts/install-ai-metering.sh` patches it with idempotent ALTERs after applying the schema. Rates and budget_policies carry the columns; budgets was missed.
 
 ## PoC-specific deviations (ours, deliberate)
 

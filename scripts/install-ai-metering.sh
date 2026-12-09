@@ -59,6 +59,12 @@ else
   oc exec -n "$NAMESPACE" -i deploy/ai-metering-postgres -- \
     psql -U metering -d metering -v ON_ERROR_STOP=1 < "$SRC_DIR/migrations/schema.sql"
 fi
+# Upstream drift (v2, commit d650831): the store INSERTs created_by/updated_by
+# into budgets but migrations/schema.sql does not create them. Idempotent fix.
+oc exec -n "$NAMESPACE" deploy/ai-metering-postgres -- psql -U metering -d metering \
+  -v ON_ERROR_STOP=1 -c "
+ALTER TABLE budgets ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE budgets ADD COLUMN IF NOT EXISTS updated_by TEXT NOT NULL DEFAULT '';"
 
 echo "== image"
 if ! skopeo inspect "docker://$IMAGE" >/dev/null 2>&1; then
