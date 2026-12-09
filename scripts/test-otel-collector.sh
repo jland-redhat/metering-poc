@@ -73,10 +73,26 @@ SERVICE_PF_PID=$!
 
 API="http://127.0.0.1:${SERVICE_LOCAL_PORT}"
 COLLECTOR="http://127.0.0.1:${COLLECTOR_LOCAL_PORT}"
+# Wait for BOTH port-forwards. Waiting only for the service API races the
+# collector forward (the first POST hit a closed port when the service
+# connected first).
 for _ in $(seq 1 30); do
   curl -fsS "${API}/health" >/dev/null 2>&1 && break
   sleep 1
 done
+for _ in $(seq 1 30); do
+  if (exec 3<>"/dev/tcp/127.0.0.1/${COLLECTOR_LOCAL_PORT}") 2>/dev/null; then
+    exec 3>&-
+    break
+  fi
+  sleep 1
+done
+if ! (exec 3<>"/dev/tcp/127.0.0.1/${COLLECTOR_LOCAL_PORT}") 2>/dev/null; then
+  echo "collector port-forward on ${COLLECTOR_LOCAL_PORT} never came up:" >&2
+  cat "$COLLECTOR_PF_LOG" >&2 || true
+  exit 1
+fi
+exec 3>&-
 
 usage_snapshot() {
   curl -fsS -G -H "X-Tenant: ${TENANT}" "${API}/api/v1/usage" \
