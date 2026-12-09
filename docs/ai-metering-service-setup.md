@@ -20,6 +20,8 @@ flowchart TB
   end
   subgraph meter["metering namespace"]
     CONV["Converter relay<br/>ai-metering-converter :6443"]
+    OTC["OTel Collector (PoC stand-in)<br/>ai-metering-otel-collector :4317/:4318"]
+    SHIM["CloudEvent shim sidecar<br/>:14319"]
     SVC["AI Metering Service<br/>ai-metering-service :8080"]
     PG[("PostgreSQL")]
     RD[("Redis<br/>admission flags + balances")]
@@ -31,6 +33,9 @@ flowchart TB
   EPP -->|"CloudEvent inference.tokens.used"| CONV
   CONV -->|"reshaped CE<br/>aigateway.usage.v1"| SVC
   CONV -->|"read admit flags"| RD
+  EPP -.->|"OTLP logs<br/>(production: in-pod collector)"| OTC
+  OTC --> SHIM
+  SHIM -->|"CloudEvent aigateway.usage.v1<br/>POST /api/v1/events"| SVC
   SVC --> PG
   SVC -->|"write flags + balances"| RD
   UI --> SVC
@@ -38,10 +43,32 @@ flowchart TB
   ENV --> LUA
 ```
 
-The converter relay is the PoC stand-in for the ADR's OTEL Collector (event
-transformation) and admission crate (flag read): the praxis filter emits a
-GenAI-shaped CloudEvent and expects an OpenMeter-shaped balance answer, and
-the relay translates both directions.
+Two ingest paths coexist:
+
+- **Converter relay** — serves today's praxis `inference.tokens.used`
+  CloudEvent and the OpenMeter-shaped balance check on port 6443. It is the
+  PoC stand-in for the admission crate's flag read.
+- **OTel Collector** — the ADR's accounting path (Praxis OTEL Log →
+  collector → CloudEvent `io.opendatahub.aigateway.usage.v1` → service). In
+  production the collector runs inside the Praxis (AI Gateway data plane)
+  pod; in this PoC it runs standalone in the metering namespace as a
+  stand-in so the path can be exercised without Praxis emitting OTLP.
+
+The collector pipeline is generic `otelcol-contrib`: an `otlp` receiver
+(gRPC 4317, HTTP 4318), a `transform` processor (OTTL) that writes the
+CloudEvent envelope into the log record body, `batch`, and an `otlp_http`
+exporter to the in-pod shim. A small sidecar is required because no
+contrib exporter can POST an arbitrary JSON body (`otlp_http` only emits the
+OTLP envelope); the shim only unwraps that body and POSTs it, plus fills the
+array-valued `identity.groups` and any dynamic `resource.*`/`usage.*` keys,
+which OTTL map literals cannot express. See the header of
+`deploy/otel-collector/collector.yaml`.
+
+**Ownership:** the collector belongs to the gateway / AI Gateway data plane
+(Praxis), not to MaaS. MaaS owns the Metering Service, budgets and policy;
+it consumes the collector's CloudEvents and does not deploy or manage the
+collector. Running it in the metering namespace here is a PoC convenience
+only.
 
 ## Install
 
@@ -72,7 +99,17 @@ oc apply -f deploy/ui/ui.yaml
 oc new-build -n metering --name ai-metering-converter --strategy docker --binary
 oc start-build -n metering ai-metering-converter --from-dir converter --wait
 oc apply -f deploy/converter/converter.yaml
+
+# 6. OTel Collector ingest path (OTLP logs -> CloudEvent -> service)
+oc apply -f deploy/otel-collector/collector.yaml
+oc rollout status -n metering deploy/ai-metering-otel-collector
 ```
+
+The collector Deployment uses `otel/opentelemetry-collector-contrib:0.166.0`
+(pinned) plus a `ubi9/python-311` sidecar for the CloudEvent transport. The
+default tenant for logs without `identity.tenant` is the `DEFAULT_TENANT` env
+on the collector container (default `maas`) and is applied by the OTTL
+transform at startup.
 
 Notes:
 
@@ -101,6 +138,11 @@ Notes:
 # one request lands end to end: event priced, flag written
 ./scripts/smoke-test.sh
 
+# exercise the OTel Collector path without Praxis: post one OTLP/HTTP log in
+# the ADR shape, then prove the CloudEvent was priced (10 in x 3 + 16 out x 15
+# = 270 BU) and appears in /api/v1/usage
+./scripts/test-otel-collector.sh
+
 # shrink the wallet, then drive traffic until the 402 cutoff
 ./scripts/set-balance.sh --limit 300
 ./scripts/traffic-test.sh --count 20
@@ -127,6 +169,11 @@ Everything through the metering stack:
   flags written as `allow`
 - the converter's balance check folds the flags and answers the
   OpenMeter-shaped `hasAccess` response
+- the OTel Collector path: one OTLP/HTTP log record in the ADR shape was
+  transformed to a CloudEvent and priced at 270 BU (10 input x 3 + 16 output
+  x 15); `/api/v1/usage` showed the request and `bu_cost` landing, and the
+  same `user:openclaw_app` / `tenant:maas` admission flags were maintained
+  (`./scripts/test-otel-collector.sh`)
 
 Three upstream defects were found and worked around along the way (see the
 gap analysis): the budgets schema drift, UUID vs name refs, and the
@@ -172,6 +219,11 @@ converted event.
   (`oc logs -n metering deploy/ai-metering-converter`) for reshape/forward
   errors, and the service log for ingest validation (tenant/user must be
   non-empty).
+- **Events from the OTLP path not appearing** — check both collector
+  containers: `oc logs -n metering deploy/ai-metering-otel-collector -c
+  collector` (OTTL errors, exporter retries) and `-c cloudevent-shim`
+  (delivery failures). A log with no `identity.user` is dropped by the
+  `filter/usage_only` processor by design.
 - **Flags stuck** — the reconcile loop rebuilds Redis from the ledger every
   10m; set balances only via the API (`set-balance.sh`), never redis-cli.
 - **405/404 on `DELETE /api/v1/usage`** — it is debug-build only; the

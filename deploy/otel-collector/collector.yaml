@@ -1,0 +1,379 @@
+# OTel Collector ingest path: OTLP logs -> CloudEvent -> AI Metering Service.
+#
+# This is the ADR's accounting path (ODH-ADR-0001, "Consumption Emission"):
+# Praxis emits one OTEL Log per response, the collector transforms it into a
+# CloudEvent of type io.opendatahub.aigateway.usage.v1, and POSTs it to
+# /api/v1/events. It is additive: the converter relay still serves today's
+# praxis inference.tokens.used events on port 6443.
+#
+# In production the collector runs in the Praxis (AI Gateway data plane) pod.
+# In this PoC it runs standalone in the metering namespace as a stand-in, so a
+# synthetic OTLP log can exercise the pipeline without Praxis emitting OTLP.
+#
+# Why the cloudevent-shim sidecar: generic otelcol-contrib has no exporter
+# that POSTs an arbitrary JSON body. otlp_http only emits the OTLP envelope
+# (resourceLogs[...]), and the old generic `http` exporter that could carry a
+# body template has been removed. The transform processor still does the
+# mapping — it writes the whole CloudEvent envelope into the log record body
+# as an OTLP map (OTTL nested map literals); the shim is a transport that
+# unwraps that body and POSTs it. It also fills the two things OTTL map
+# literals cannot express (see shim.py): array-valued identity.groups and the
+# ADR's dynamic resource.*/usage.* keys.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-metering-otel-collector
+  namespace: metering
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      # This pipeline exists only to account usage: drop any log that is not
+      # a Praxis inference record (no identity) so Loki-style debugging logs
+      # fed to the same collector cannot produce junk events.
+      filter/usage_only:
+        error_mode: ignore
+        logs:
+          log_record:
+            - 'log.attributes["identity.user"] == nil'
+
+      # Map the OTEL Log attributes (identity.*/resource.*/usage.*) to the
+      # ADR's CloudEvent envelope. The body becomes an OTLP map; the shim
+      # sidecar turns it into JSON and POSTs it. Defaults keep the required
+      # identity.user/identity.tenant non-empty, and the default tenant is
+      # configurable through DEFAULT_TENANT on the Deployment.
+      #
+      # Known-key limitation: OTTL map literals use literal keys only (the
+      # dynamic-map-key gate is alpha), so resource/usage dimensions beyond
+      # these are merged from the log attributes by the shim.
+      transform/usage_to_cloudevent:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - |-
+                set(log.body, {
+                  "specversion": "1.0",
+                  "id": Coalesce([log.attributes["request_id"], UUID()]),
+                  "source": Coalesce([resource.attributes["service.name"], "praxis"]),
+                  "type": "io.opendatahub.aigateway.usage.v1",
+                  "time": FormatTime(log.time, "%Y-%m-%dT%H:%M:%S.%fZ"),
+                  "datacontenttype": "application/json",
+                  "data": {
+                    "request_id": Coalesce([log.attributes["request_id"], ""]),
+                    "identity": {
+                      "user": log.attributes["identity.user"],
+                      "organization": Coalesce([log.attributes["identity.organization"], ""]),
+                      "tenant": Coalesce([log.attributes["identity.tenant"], "${env:DEFAULT_TENANT:-maas}"])
+                    },
+                    "resource": {
+                      "model": Coalesce([log.attributes["resource.model"], "unknown"])
+                    },
+                    "usage": {
+                      "input_tokens": Coalesce([log.attributes["usage.input_tokens"], 0]),
+                      "output_tokens": Coalesce([log.attributes["usage.output_tokens"], 0]),
+                      "cache_read_tokens": Coalesce([log.attributes["usage.cache_read_tokens"], 0]),
+                      "cache_write_tokens": Coalesce([log.attributes["usage.cache_write_tokens"], 0]),
+                      "reasoning_tokens": Coalesce([log.attributes["usage.reasoning_tokens"], 0])
+                    }
+                  }
+                })
+
+      batch:
+        timeout: 5s
+
+    exporters:
+      # Hand off to the in-pod shim. The OTLP HTTP exporter appends /v1/logs;
+      # compression is off so the shim needs no gzip decoding. Delivery is
+      # retried by the collector; the Metering Service deduplicates on the
+      # CloudEvent id (request_id here), so a retry cannot charge twice.
+      otlp_http/shim:
+        endpoint: http://127.0.0.1:14319
+        encoding: json
+        compression: none
+        timeout: 15s
+        retry_on_failure:
+          enabled: true
+        sending_queue:
+          enabled: true
+
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        logs:
+          receivers: [otlp]
+          processors: [filter/usage_only, transform/usage_to_cloudevent, batch]
+          exporters: [otlp_http/shim]
+      telemetry:
+        logs:
+          level: info
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-metering-otel-shim
+  namespace: metering
+data:
+  shim.py: |
+    """OTLP/HTTP -> CloudEvent transport shim, run as a collector sidecar.
+
+    The collector's transform processor has already written the CloudEvent 1.0
+    envelope into each OTLP log record body (an OTLP map). Generic
+    otelcol-contrib has no exporter that POSTs an arbitrary JSON body, so this
+    shim converts the OTLP AnyValue body to plain JSON and POSTs it to the AI
+    Metering Service /api/v1/events.
+
+    It is not a mapper, with two documented exceptions OTTL cannot express:
+      * identity.groups is an array; OTTL map literals reject array values, so
+        it is copied here from the log record's identity.groups attribute.
+      * resource.* and usage.* keys are dynamic in the ADR; the transform maps
+        the known keys, and any extra attributes are merged here.
+
+    Env: METERING_SERVICE_URL, PORT (default 14319).
+    Returns non-2xx to the collector on failure so its queue retries; the
+    Metering Service deduplicates on the CloudEvent id.
+    """
+    import gzip
+    import json
+    import os
+    import sys
+    import urllib.error
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    METERING_SERVICE_URL = os.environ.get(
+        "METERING_SERVICE_URL",
+        "http://ai-metering-service.metering.svc.cluster.local:8080",
+    ).rstrip("/")
+    PORT = int(os.environ.get("PORT", "14319"))
+
+
+    def anyvalue(value):
+        """Convert an OTLP JSON AnyValue to a plain Python value."""
+        if not isinstance(value, dict):
+            return value
+        if "stringValue" in value:
+            return value["stringValue"]
+        if "intValue" in value:
+            return int(value["intValue"])
+        if "doubleValue" in value:
+            return float(value["doubleValue"])
+        if "boolValue" in value:
+            return bool(value["boolValue"])
+        if "bytesValue" in value:
+            return value["bytesValue"]
+        if "arrayValue" in value:
+            return [anyvalue(v) for v in value["arrayValue"].get("values", [])]
+        if "kvlistValue" in value:
+            return {e["key"]: anyvalue(e["value"])
+                    for e in value["kvlistValue"].get("values", [])}
+        return None
+
+
+    def log_attributes(record):
+        return {a["key"]: anyvalue(a["value"]) for a in record.get("attributes", [])}
+
+
+    def cloud_events(doc):
+        for resource_log in doc.get("resourceLogs", []):
+            for scope_log in resource_log.get("scopeLogs", []):
+                for record in scope_log.get("logRecords", []):
+                    event = anyvalue(record.get("body") or {})
+                    if not isinstance(event, dict) or not event.get("specversion"):
+                        continue
+                    attrs = log_attributes(record)
+                    data = event.setdefault("data", {})
+                    identity = data.setdefault("identity", {})
+                    resource = data.setdefault("resource", {})
+                    usage = data.setdefault("usage", {})
+                    if "identity.groups" in attrs and "groups" not in identity:
+                        identity["groups"] = attrs["identity.groups"]
+                    for key, value in attrs.items():
+                        if value is None:
+                            continue
+                        if key.startswith("resource."):
+                            resource.setdefault(key[len("resource."):], str(value))
+                        elif key.startswith("usage."):
+                            try:
+                                usage[key[len("usage."):]] = int(value)
+                            except (TypeError, ValueError):
+                                usage[key[len("usage."):]] = 0
+                    yield event
+
+
+    def post_event(event):
+        body = json.dumps(event).encode()
+        request = urllib.request.Request(
+            METERING_SERVICE_URL + "/api/v1/events",
+            data=body,
+            headers={"content-type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.status
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status, payload=b""):
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            if payload:
+                self.wfile.write(payload)
+
+        def do_GET(self):
+            self._reply(200, b'{"ok":true}')
+
+        def do_POST(self):
+            length = int(self.headers.get("content-length") or 0)
+            raw = self.rfile.read(length)
+            if self.headers.get("content-encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            try:
+                doc = json.loads(raw)
+            except ValueError as exc:
+                self._reply(400, json.dumps({"error": str(exc)}).encode())
+                return
+            try:
+                for event in cloud_events(doc):
+                    post_event(event)
+            except Exception as exc:  # noqa: BLE001 - surface to collector retry
+                print("shim: event delivery failed: %s" % exc, file=sys.stderr)
+                self._reply(500, json.dumps({"error": str(exc)}).encode())
+                return
+            # OTLP/HTTP partial-success response: no rejected records.
+            self._reply(200, b'{"partialSuccess":{}}')
+
+        def log_message(self, fmt, *args):
+            print("shim: " + fmt % args, file=sys.stderr)
+
+
+    if __name__ == "__main__":
+        print("shim: listening on :%d -> %s" % (PORT, METERING_SERVICE_URL),
+              file=sys.stderr)
+        ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-metering-otel-collector
+  namespace: metering
+  labels:
+    app: ai-metering-otel-collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-metering-otel-collector
+  template:
+    metadata:
+      labels:
+        app: ai-metering-otel-collector
+    spec:
+      containers:
+        - name: collector
+          image: docker.io/otel/opentelemetry-collector-contrib:0.166.0
+          args:
+            - --config=/etc/otelcol/config.yaml
+          env:
+            # Default tenant when the log carries no identity.tenant.
+            - name: DEFAULT_TENANT
+              value: maas
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol/config.yaml
+              subPath: config.yaml
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+        # Transport shim: see the header comment. Same pod as the collector,
+        # so the exporter reaches it over loopback and no extra Service is
+        # exposed for it.
+        - name: cloudevent-shim
+          image: registry.access.redhat.com/ubi9/python-311:latest
+          command:
+            - python3
+            - /opt/shim/shim.py
+          env:
+            - name: METERING_SERVICE_URL
+              value: http://ai-metering-service.metering.svc.cluster.local:8080
+            - name: PORT
+              value: "14319"
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: shim
+              containerPort: 14319
+          volumeMounts:
+            - name: shim
+              mountPath: /opt/shim
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 14319
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: config
+          configMap:
+            name: ai-metering-otel-collector
+        - name: shim
+          configMap:
+            name: ai-metering-otel-shim
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-metering-otel-collector
+  namespace: metering
+spec:
+  selector:
+    app: ai-metering-otel-collector
+  ports:
+    # OTLP receivers. The test script port-forwards otlp-http for an
+    # OTLP/HTTP JSON log; Praxis would send OTLP/gRPC (or HTTP) in-cluster.
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
