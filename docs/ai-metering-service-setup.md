@@ -132,6 +132,54 @@ Notes:
   on resync (~5m) despite the `opendatahub.io/managed=false` annotation —
   re-run `enable-maas-metering.sh` when the filters disappear.
 
+## Simulator model (traffic source)
+
+This cluster has no served models, so the traffic test needs a backend. The
+simulator MaaS uses in its own e2e/perf flows is deployed here in echo mode:
+
+```sh
+oc apply -f deploy/maas/simulator.yaml
+```
+
+- `ghcr.io/llm-d/llm-d-inference-sim:v0.8.2`, `--mode echo`, model
+  `facebook/opt-125m`, plain Deployment + Service in `metering`.
+- An HTTPRoute in `opendatahub` attaches `/v1/{chat/completions,completions,models,embeddings}`
+  to the `data-science-gateway` (the listener only admits routes from
+  `openshift-ingress`/`opendatahub`, hence the ReferenceGrant in `metering`);
+  the dashboard keeps `/`. Verify: `curl -sk https://rh-ai.<domain>/v1/models`.
+- No `LLMInferenceService` CRD exists on this cluster, so this is a plain
+  HTTPRoute rather than the MaaS model object.
+
+### Controlling the tokens reported in usage
+
+Echo mode returns the last user message as the completion, so counts are a
+direct function of the request:
+
+| You want | Do |
+|---|---|
+| more `prompt_tokens` | make the prompt longer (regex tokenizer ≈ words + punctuation; a chat request also adds template tokens) |
+| more `completion_tokens` | echo length follows the prompt, capped at `max_tokens`; pad beyond the echo with `ignore_eos: true` + `max_tokens` (padding is generated text) or `min_tokens` |
+| fewer `completion_tokens` | set `max_tokens` below the echo length — the echo is truncated to it |
+| hard ceiling | `--max-model-len` (default 1024) caps prompt+completion |
+
+Measured on this cluster (echo):
+
+```
+POST /v1/chat/completions {"messages":[{"content":"echo this sentence back to me please"}],"max_tokens":20}
+ -> prompt_tokens 12, completion_tokens 7   (content echoes the message)
+POST /v1/chat/completions {"messages":[{"content":"hello gateway"}],"max_tokens":10}
+ -> prompt_tokens 7, completion_tokens 2
+```
+
+The metered BU cost is `input_tokens × 3 + output_tokens × 15` for the sealed
+`maas-gateway` rate (both `facebook/opt-125m` and the MaaS path form
+`publishers/llm/models/facebook/opt-125m` price the same).
+
+Note: gateway traffic is not metered on this cluster yet — the praxis
+`external_metering` filter is not installed here, so the traffic test proves
+the serving path (HTTP 200), not the admission cut-off. The metering loop is
+exercised by the converter/collector tests above.
+
 ## Demo
 
 ```sh

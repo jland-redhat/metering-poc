@@ -30,7 +30,7 @@ set -euo pipefail
 
 NAMESPACE="${NAMESPACE:-metering}"
 TENANT="${TENANT:-maas}"
-MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
+MODEL="${MODEL:-facebook/opt-125m}"
 METERING_USER="${METERING_USER:-openclaw_app}"
 INPUT_TOKENS="${INPUT_TOKENS:-10}"
 OUTPUT_TOKENS="${OUTPUT_TOKENS:-16}"

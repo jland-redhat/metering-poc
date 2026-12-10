@@ -15,7 +15,7 @@
 set -euo pipefail
 
 GATEWAY_URL="${GATEWAY_URL:-https://rh-ai.apps.rosa.client-2.j1cn.p3.openshiftapps.com}"
-MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
+MODEL="${MODEL:-facebook/opt-125m}"
 NAMESPACE="${NAMESPACE:-metering}"
 TENANT="${TENANT:-maas}"
 LOCAL_PORT="${LOCAL_PORT:-48892}"

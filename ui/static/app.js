@@ -140,7 +140,10 @@ async function loadBudgets() {
     tr.querySelector(".limit-save").addEventListener("click", async () => {
       const input = tr.querySelector(".limit-input");
       try {
-        const spec = await api("GET", `/api/service/budgets/${row.budget_id}`);
+        // GET returns the full object (metadata/spec/status); PUT expects the
+        // spec fields at top level, so send .spec back, not the wrapper.
+        const budget = await api("GET", `/api/service/budgets/${row.budget_id}`);
+        const spec = budget.spec || budget;
         spec.limit = Number(input.value);
         await api("PUT", `/api/service/budgets/${row.budget_id}`, spec);
         banner(`budget ${row.budget_name} limit set to ${input.value} BU`, true);

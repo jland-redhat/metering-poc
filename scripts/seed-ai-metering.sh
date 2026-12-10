@@ -22,7 +22,10 @@ RATE_NAME="${RATE_NAME:-maas-gateway}"
 BUDGET_NAME="${BUDGET_NAME:-demo-monthly}"
 METERING_USER="${METERING_USER:-openclaw_app}"
 LIMIT="${LIMIT:-5000}"
-MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
+MODEL="${MODEL:-facebook/opt-125m}"
+# Second model string for the same model: the MaaS path form. Rate items
+# match on a bare {model} key, so both forms price events identically.
+MODEL_ALT="${MODEL_ALT:-publishers/llm/models/facebook/opt-125m}"
 INPUT_COST="${INPUT_COST:-3}"
 OUTPUT_COST="${OUTPUT_COST:-15}"
 SOFT=0
@@ -58,6 +61,10 @@ if [[ -z "$RATE_ID" ]]; then
     {
       "resource": {"model": "$MODEL"},
       "costs": {"input_tokens": $INPUT_COST, "output_tokens": $OUTPUT_COST}
+    },
+    {
+      "resource": {"model": "$MODEL_ALT"},
+      "costs": {"input_tokens": $INPUT_COST, "output_tokens": $OUTPUT_COST}
     }
   ]
 }
@@ -72,6 +79,10 @@ else
   "items": [
     {
       "resource": {"model": "$MODEL"},
+      "costs": {"input_tokens": $INPUT_COST, "output_tokens": $OUTPUT_COST}
+    },
+    {
+      "resource": {"model": "$MODEL_ALT"},
       "costs": {"input_tokens": $INPUT_COST, "output_tokens": $OUTPUT_COST}
     }
   ]
@@ -133,7 +144,7 @@ else
 fi
 
 echo
-echo "rate:    $RATE_NAME (model $MODEL: $INPUT_COST BU/in, $OUTPUT_COST BU/out)"
+echo "rate:    $RATE_NAME (models $MODEL / $MODEL_ALT: $INPUT_COST BU/in, $OUTPUT_COST BU/out)"
 echo "budget:  $BUDGET_NAME limit $LIMIT BU (P1M, drain, $([[ $SOFT -eq 1 ]] && echo soft || echo hard))"
 echo "policy:  subjects user:$METERING_USER tenant:$TENANT"
 echo "redis balance check:"

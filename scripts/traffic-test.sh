@@ -41,7 +41,7 @@
 set -euo pipefail
 
 GATEWAY_URL="${GATEWAY_URL:-https://rh-ai.apps.rosa.client-2.j1cn.p3.openshiftapps.com}"
-MODEL="${MODEL:-publishers/llm/models/facebook/opt-125m}"
+MODEL="${MODEL:-facebook/opt-125m}"
 COUNT="${COUNT:-10}"
 MAX_TOKENS="${MAX_TOKENS:-16}"
 DELAY_SECS="${DELAY_SECS:-0.1}"
