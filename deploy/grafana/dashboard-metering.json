@@ -10,7 +10,7 @@
   "version": 1,
   "refresh": "1m",
   "time": {
-    "from": "now-7d",
+    "from": "now-30d",
     "to": "now"
   },
   "panels": [
@@ -249,5 +249,6 @@
         }
       ]
     }
-  ]
+  ],
+  "description": "Usage and budgets from the AI Metering Service REST API, flattened by the UI app (Infinity 4.1.9 cannot parse nested JSON or format=table). Empty panels mean no usage events settled in the selected range."
 }
