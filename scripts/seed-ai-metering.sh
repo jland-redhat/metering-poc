@@ -29,6 +29,7 @@ MODEL_ALT="${MODEL_ALT:-publishers/llm/models/facebook/opt-125m}"
 INPUT_COST="${INPUT_COST:-3}"
 OUTPUT_COST="${OUTPUT_COST:-15}"
 SOFT=0
+RESET_PERIOD=0
 LOCAL_PORT="${LOCAL_PORT:-48890}"
 
 while [[ $# -gt 0 ]]; do
@@ -39,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --input) INPUT_COST="$2"; shift 2 ;;
     --output) OUTPUT_COST="$2"; shift 2 ;;
     --soft) SOFT=1; shift ;;
+    --reset-period) RESET_PERIOD=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -107,11 +109,19 @@ JSON
 )
   echo "created budget $BUDGET_ID"
 else
+  # Preserve the existing period anchor on update: re-anchoring to NOW on
+  # every seed run silently drops the current period's spend from
+  # utilization (events before the new anchor fall outside the period).
+  # Pass --reset-period to re-anchor deliberately.
+  PERIOD_START="$NOW"
+  if [[ $RESET_PERIOD -eq 0 ]]; then
+    PERIOD_START=$(curl -sf "$API/api/v1/budgets/$BUDGET_ID" "${hdr[@]}" | jq -r '.spec.period_start')
+  fi
   curl -sf -X PUT "$API/api/v1/budgets/$BUDGET_ID" "${hdr[@]}" -d @- >/dev/null <<JSON
 {
   "name": "$BUDGET_NAME",
   "limit": $LIMIT,
-  "period_start": "$NOW",
+  "period_start": "$PERIOD_START",
   "period_duration": "P1M",
   "renewal_type": "drain"
 }

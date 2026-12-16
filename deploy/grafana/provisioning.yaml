@@ -1,0 +1,43 @@
+# Grafana provisioning for the AI Metering Service PoC.
+#
+# The Infinity datasource points at the Metering Service API with the tenant
+# header fixed to X-Tenant: maas. Change TENANT in the header value if the
+# demo tenant differs (it must match the converter's TENANT_ID).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: metering
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: AI Metering Service
+        uid: aimetering
+        type: yesoreyeram-infinity-datasource
+        access: proxy
+        # The UI app's /api/grafana/* adapters flatten the service responses
+        # (Infinity 4.1.9 cannot parse the nested usage objects) and inject
+        # X-Tenant themselves.
+        url: http://ai-metering-ui.metering.svc.cluster.local:8080
+        isDefault: true
+        editable: false
+        jsonData:
+          auth_method: none
+          # Every management endpoint requires X-Tenant; the header value is
+          # a secure field so it is not exposed in the UI.
+          httpHeaderName1: X-Tenant
+        secureJsonData:
+          httpHeaderValue1: maas
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: metering
+        orgId: 1
+        folder: AI Metering
+        type: file
+        disableDeletion: false
+        updateIntervalSeconds: 30
+        allowUiUpdates: true
+        options:
+          path: /etc/grafana/dashboards

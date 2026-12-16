@@ -127,8 +127,11 @@ async function loadBudgets() {
     const tr = document.createElement("tr");
     const exhaustion = row.projected_exhaustion
       ? new Date(row.projected_exhaustion).toISOString().slice(0, 10) : "—";
+    const period = row.period
+      ? `${String(row.period.start).slice(0, 10)} → ${String(row.period.end).slice(0, 10)}` : "—";
     tr.innerHTML = `
       <td>${row.budget_name}</td>
+      <td class="meta">${period}</td>
       <td><input class="limit-input" data-id="${row.budget_id}" type="number"
         value="${row.limit}" style="width:90px"></td>
       <td>${fmt(row.opening)}</td>
@@ -244,19 +247,31 @@ async function loadEnforcement() {
 }
 
 async function setEnforcement(on) {
-  const state = await api("POST", "/api/converter/enforcement", { enforce: on });
-  $("#enforce").checked = state.enforce;
-  status("#enforce-status", state.enforce ? "blocking over budget" : "metering only", true);
+  try {
+    const state = await api("POST", "/api/converter/enforcement", { enforce: on });
+    $("#enforce").checked = state.enforce;
+    status("#enforce-status", state.enforce ? "blocking over budget" : "metering only", true);
+  } catch (err) {
+    $("#enforce").checked = !on;
+    status("#enforce-status", `toggle failed: ${err.message}`, false);
+  }
 }
 
 async function checkAdmission() {
   const user = $("#admit-user").value.trim();
   if (!user) { banner("user is required"); return; }
-  const state = await api("GET", `/api/converter/admission-state?user=${encodeURIComponent(user)}`);
-  const flags = Object.entries(state.flags || {})
-    .map(([k, v]) => `<div><code>${k}</code> → <strong>${v}</strong></div>`).join("");
-  $("#admit-result").innerHTML =
-    `<p>Folded state: <strong>${state.folded}</strong> (${Object.keys(state.flags || {}).length} flag keys)</p>${flags}`;
+  try {
+    const state = await api("GET", `/api/converter/admission-state?user=${encodeURIComponent(user)}`);
+    const flags = Object.entries(state.flags || {})
+      .map(([k, v]) => `<div><code>${k}</code> → <strong>${v}</strong></div>`).join("");
+    const count = Object.keys(state.flags || {}).length;
+    $("#admit-result").innerHTML = count
+      ? `<p>Folded state: <strong>${state.folded}</strong> (${count} flag keys)</p>${flags}`
+      : `<p>No admission flags for <code>${user}</code> — no budget governs this user yet ` +
+        `(flags appear after the first accounted event settles).</p>`;
+  } catch (err) {
+    $("#admit-result").innerHTML = `<p class="err-text">admission check failed: ${err.message}</p>`;
+  }
 }
 
 /* ------------------------------------------------------------------ init */

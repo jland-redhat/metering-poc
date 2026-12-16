@@ -117,5 +117,72 @@ def converter_proxy(path):
     return forward(CONVERTER_URL, target)
 
 
+# ---------------------------------------------------------------------------
+# Grafana adapters
+#
+# The Infinity datasource (yesoreyeram, 4.1.9 — the newest published) returns
+# zero rows for JSON rows carrying nested objects/arrays, which every
+# /api/v1/usage row does (usage, dimensions, bu_cost_breakdown). These two
+# endpoints serve the same data flattened to primitives so Grafana can parse
+# it. Tenant header is injected here, so the datasource does not need one.
+# ---------------------------------------------------------------------------
+
+def _service_get(path, params=None):
+    resp = requests.get(
+        f"{METERING_SERVICE_URL}{path}",
+        params=params,
+        headers={"X-Tenant": TENANT_ID},
+        timeout=20,
+    )
+    if not resp.ok:
+        return None, (resp.content, resp.status_code,
+                      {"content-type": resp.headers.get("content-type", "application/json")})
+    return resp.json(), None
+
+
+@app.route("/api/grafana/usage")
+def grafana_usage():
+    payload, err = _service_get("/api/v1/usage", dict(request.args))
+    if err:
+        return err
+    rows = []
+    default_bucket = (payload.get("range") or {}).get("from", "")
+    for row in payload.get("data") or []:
+        dims = row.get("dimensions") or {}
+        flat = {
+            "bucket": row.get("bucket") or default_bucket,
+            "dimension": ",".join(f"{k}={v}" for k, v in sorted(dims.items())) or "total",
+            "requests": row.get("requests", 0),
+            "bu_cost": row.get("bu_cost", 0),
+        }
+        for key, value in (row.get("usage") or {}).items():
+            flat[key] = value
+        rows.append(flat)
+    return jsonify(rows)
+
+
+@app.route("/api/grafana/utilization")
+def grafana_utilization():
+    payload, err = _service_get("/api/v1/utilization")
+    if err:
+        return err
+    rows = []
+    for item in payload.get("items") or []:
+        period = item.get("period") or {}
+        rows.append({
+            "budget_name": item.get("budget_name", ""),
+            "limit": item.get("limit", 0),
+            "opening": item.get("opening", 0),
+            "spent": item.get("spent", 0),
+            "remaining": item.get("remaining", 0),
+            "overage": item.get("overage", 0),
+            "burn_rate": item.get("burn_rate") if item.get("burn_rate") is not None else 0,
+            "period_start": period.get("start", ""),
+            "period_end": period.get("end", ""),
+            "projected_exhaustion": item.get("projected_exhaustion") or "",
+        })
+    return jsonify(rows)
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=PORT)

@@ -1,0 +1,9 @@
+# Dashboard ConfigMap — the JSON lives in dashboard-metering.json and is
+# rendered into this ConfigMap by scripts/install-grafana.sh.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-metering
+  namespace: metering
+data:
+  metering.json: PLACEHOLDER

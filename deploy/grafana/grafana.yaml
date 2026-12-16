@@ -1,0 +1,112 @@
+# Grafana for the AI Metering Service PoC.
+#
+# Reads the Metering Service REST API through the Infinity datasource. The
+# admin Secret (grafana-admin) is created by scripts/install-grafana.sh so no
+# password is committed; viewers are anonymous (PoC only).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: metering
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: docker.io/grafana/grafana:11.6.11
+          env:
+            # Installed into the writable data volume at startup.
+            - name: GF_INSTALL_PLUGINS
+              value: yesoreyeram-infinity-datasource
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: password
+            # PoC only: the route is unauthenticated for viewers.
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Viewer
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_PATHS_PROVISIONING
+              value: /etc/grafana/provisioning
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/grafana
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning
+            - name: dashboards
+              mountPath: /etc/grafana/dashboards
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: data
+          emptyDir: {} # dashboards are provisioned from ConfigMaps; no PVC needed
+        - name: provisioning
+          # Grafana reads provisioning from per-kind subdirectories
+          # (datasources/*.yaml, dashboards/*.yaml); a flat mount of the
+          # ConfigMap keys would be ignored.
+          configMap:
+            name: grafana-provisioning
+            items:
+              - key: datasources.yaml
+                path: datasources/datasources.yaml
+              - key: dashboards.yaml
+                path: dashboards/dashboards.yaml
+        - name: dashboards
+          configMap:
+            name: grafana-dashboard-metering
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: metering
+spec:
+  selector:
+    app: grafana
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: grafana
+  namespace: metering
+spec:
+  to:
+    kind: Service
+    name: grafana
+  port:
+    targetPort: 3000
+  tls:
+    termination: edge
