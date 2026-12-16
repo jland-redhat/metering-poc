@@ -27,7 +27,6 @@ This is **not** product code and is **not** a CI gate for
 | Grafana dashboard (spend/day, budgets, top users/models) | **Have** — Infinity datasource via the UI's flat adapters |
 | OTLP collector path (ADR-shaped OTEL Log → CloudEvent → service) | **Have** — synthetic OTLP only, not fed by Praxis yet |
 | Old-contract relay (praxis `external_metering` CE + balance check → v2 API/flags) | **Have** — shim, deleted when the plugin lands |
-| Simulator model for traffic (echo mode) behind the gateway | **Have** — `deploy/maas/simulator.yaml` |
 | **Official Tokenomics plugin in Praxis** | **Missing** — not built upstream: the `metering-admission` crate is linked by no Praxis release. The converter relay stands in |
 | **Live metering of gateway traffic** | **Missing** — the praxis metering filter is not installed on this cluster (and gateway traffic is unmetered). Calling the model does **not** move the UI numbers; usage arrives only through the converter/collector test paths |
 | MaaS tenant + model serving objects (`LLMInferenceService`) on this cluster | **Missing** — the simulator is a plain Deployment + HTTPRoute |
