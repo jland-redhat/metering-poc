@@ -52,7 +52,21 @@
           "type": "json",
           "source": "url",
           "format": "as-is",
-          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}"
+          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "json_options": {
+            "columnar": false,
+            "root_is_not_array": false
+          },
+          "filterExpression": "",
+          "summarizeExpression": "",
+          "uql": "",
+          "parser": "",
+          "data": "",
+          "expression": ""
         }
       ]
     },
@@ -94,7 +108,21 @@
           "type": "json",
           "source": "url",
           "format": "as-is",
-          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}"
+          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "json_options": {
+            "columnar": false,
+            "root_is_not_array": false
+          },
+          "filterExpression": "",
+          "summarizeExpression": "",
+          "uql": "",
+          "parser": "",
+          "data": "",
+          "expression": ""
         }
       ]
     },
@@ -135,7 +163,21 @@
           "type": "json",
           "source": "url",
           "format": "as-is",
-          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}&granularity=day"
+          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}&granularity=day",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "json_options": {
+            "columnar": false,
+            "root_is_not_array": false
+          },
+          "filterExpression": "",
+          "summarizeExpression": "",
+          "uql": "",
+          "parser": "",
+          "data": "",
+          "expression": ""
         }
       ],
       "transformations": [
@@ -181,7 +223,21 @@
           "type": "json",
           "source": "url",
           "format": "as-is",
-          "url": "/api/grafana/utilization"
+          "url": "/api/grafana/utilization",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "json_options": {
+            "columnar": false,
+            "root_is_not_array": false
+          },
+          "filterExpression": "",
+          "summarizeExpression": "",
+          "uql": "",
+          "parser": "",
+          "data": "",
+          "expression": ""
         }
       ]
     },
@@ -213,7 +269,21 @@
           "type": "json",
           "source": "url",
           "format": "as-is",
-          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}&group_by=user&order_by=bu_cost&limit=10"
+          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}&group_by=user&order_by=bu_cost&limit=10",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "json_options": {
+            "columnar": false,
+            "root_is_not_array": false
+          },
+          "filterExpression": "",
+          "summarizeExpression": "",
+          "uql": "",
+          "parser": "",
+          "data": "",
+          "expression": ""
         }
       ]
     },
@@ -245,7 +315,21 @@
           "type": "json",
           "source": "url",
           "format": "as-is",
-          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}&group_by=model&order_by=bu_cost&limit=10"
+          "url": "/api/grafana/usage?range=custom&from=${__from:date:YYYY-MM-DD}&to=${__to:date:YYYY-MM-DD}&group_by=model&order_by=bu_cost&limit=10",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "json_options": {
+            "columnar": false,
+            "root_is_not_array": false
+          },
+          "filterExpression": "",
+          "summarizeExpression": "",
+          "uql": "",
+          "parser": "",
+          "data": "",
+          "expression": ""
         }
       ]
     }
